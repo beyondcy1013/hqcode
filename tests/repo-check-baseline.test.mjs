@@ -47,6 +47,7 @@ test("compareBaseline reports zero new failures when failures are identical", ()
   assert.equal(diff.historicalCount, 2);
   assert.equal(diff.fixedCount, 0);
   assert.equal(diff.addedCount, 0);
+  assert.equal(diff.missingCommandsCount, 0);
   assert.equal(diff.remainingCount, 2);
 });
 
@@ -65,6 +66,7 @@ test("compareBaseline catches 1 fixed + 1 new failure even when total count is u
   assert.equal(diff.historicalCount, 1);
   assert.equal(diff.fixedCount, 1);
   assert.equal(diff.addedCount, 1);
+  assert.equal(diff.missingCommandsCount, 0);
   assert.equal(diff.remainingCount, 1);
 
   const summary = formatDiffSummary(diff);
@@ -75,14 +77,50 @@ test("compareBaseline catches 1 fixed + 1 new failure even when total count is u
   assert.match(summary, /brand new failure/);
 });
 
-test("compareBaseline reports 0 remaining and 0 new failures when all resolved", () => {
+test("compareBaseline reports 0 remaining and 0 new failures when all resolved with passing command records", () => {
   const baseLogs = new Map([["node/a.test.mjs", "not ok 1 - stale check\n"]]);
   const base = buildBaselineFromReport(makeReport([{ id: "node/a.test.mjs" }]), {
     readLog: (k) => baseLogs.get(k) || "",
   });
-  const curr = buildBaselineFromReport({ commit: "def456", dirty: false, summary: { total: 3, failed: 0 }, commands: [] });
+  const curr = buildBaselineFromReport({
+    commit: "def456",
+    dirty: false,
+    summary: { total: 1, passed: 1, failed: 0 },
+    commands: [{ id: "node/a.test.mjs", command: "node tests/a.test.mjs", exit_code: 0 }],
+  });
   const diff = compareBaseline(base, curr);
   assert.equal(diff.fixedCount, 1);
   assert.equal(diff.addedCount, 0);
+  assert.equal(diff.missingCommandsCount, 0);
   assert.equal(diff.remainingCount, 0);
+});
+
+test("compareBaseline rejects empty or partial reports as missing commands instead of falsely marking fixed", () => {
+  const baseLogs = new Map([
+    ["node/a.test.mjs", "not ok 1 - failure a\n"],
+    ["node/b.test.mjs", "not ok 1 - failure b\n"],
+  ]);
+  const base = buildBaselineFromReport(
+    makeReport([{ id: "node/a.test.mjs" }, { id: "node/b.test.mjs" }]),
+    { readLog: (k) => baseLogs.get(k) || "" },
+  );
+
+  // Empty report must NOT claim 2 fixed; it must flag 2 missing commands.
+  const emptyCurr = buildBaselineFromReport({ commit: "empty", commands: [] });
+  const emptyDiff = compareBaseline(base, emptyCurr);
+  assert.equal(emptyDiff.fixedCount, 0);
+  assert.equal(emptyDiff.unverifiedCount, 2);
+  assert.equal(emptyDiff.missingCommandsCount, 2);
+  assert.deepEqual(emptyDiff.missingCommands.sort(), ["node/a.test.mjs", "node/b.test.mjs"]);
+
+  // Partial report where only a.test.mjs ran and passed must count 1 fixed, 1 missing/unverified.
+  const partialCurr = buildBaselineFromReport({
+    commit: "partial",
+    commands: [{ id: "node/a.test.mjs", exit_code: 0 }],
+  });
+  const partialDiff = compareBaseline(base, partialCurr);
+  assert.equal(partialDiff.fixedCount, 1);
+  assert.equal(partialDiff.unverifiedCount, 1);
+  assert.equal(partialDiff.missingCommandsCount, 1);
+  assert.deepEqual(partialDiff.missingCommands, ["node/b.test.mjs"]);
 });

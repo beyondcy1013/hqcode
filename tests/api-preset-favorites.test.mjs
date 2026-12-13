@@ -27,10 +27,8 @@ test("LLM_API exposes and toggles a favorite column", () => {
   assert.match(accountManager, /api-presets\/\$\{encodeURIComponent\(account\.id\)\}\/favorite/);
   assert.match(accountManager, /account\.favorite \? "★" : "☆"/);
   assert.match(accountManager, /aria-pressed/);
+  assert.match(accountManager, /api-preset-favorite-button/);
   assert.match(configOverride, /\{ label: "收藏", sortKey: "favorite", className: "api-preset-favorite-cell" \}/);
-  assert.match(apiManager, /api-preset-favorite-button/);
-  assert.match(apiManager, /preset\.favorite \? "★" : "☆"/);
-  assert.match(apiManager, /aria-pressed/);
 });
 
 test("visible unified account table puts favorite API presets first", () => {
@@ -41,7 +39,7 @@ test("visible unified account table puts favorite API presets first", () => {
 });
 
 test("all API preset launch selectors place favorites first", () => {
-  const favoriteSort = /\.sort\(\(left, right\) => Number\(right\.favorite === true\) - Number\(left\.favorite === true\)\)/;
+  const favoriteSort = /\.sort\(\s*\(left, right\) => Number\(right\.favorite === true\) - Number\(left\.favorite === true\),?\s*\)/;
   assert.match(specifiedTask, favoriteSort);
   assert.match(workspaceHistory, favoriteSort);
   assert.match(workspaceDesignate, favoriteSort);

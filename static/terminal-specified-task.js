@@ -5011,19 +5011,35 @@ async function launchTerminalSpecifiedPreset(cwd, options = {}) {
         "info",
       );
     } else if (isSelfGroup) {
-      const baseTerminalName = String(options.terminalName || createdSessions[0]?.name || created.name || "").trim();
+      const explicitBaseName = String(options.terminalName || "").trim();
+      const explicitHasAutoIndex = /[_#]\d+(?=$|[\s_])/.test(explicitBaseName);
       const rawUserSuffix = terminalSpecifiedTaskNormalizedSuffix(options.terminalNameSuffix);
-      const effectiveUserSuffix = rawUserSuffix && !baseTerminalName.endsWith(`_${rawUserSuffix}`)
-        ? rawUserSuffix
+      const fallbackUserSuffix = !rawUserSuffix && explicitHasAutoIndex
+        ? terminalSpecifiedTaskNormalizedSuffix(
+            terminalSpecifiedTaskExtractOriginalSuffix(explicitBaseName),
+          )
         : "";
       const namedSessions = await Promise.all(
         createdSessions.map((session, index) => {
+          const memberBaseName = (explicitBaseName && !explicitHasAutoIndex)
+            ? explicitBaseName
+            : String(session?.name || created.name || "").trim();
+          const candidateUserSuffix = rawUserSuffix || fallbackUserSuffix;
+          const effectiveUserSuffix = candidateUserSuffix && !memberBaseName.endsWith(`_${candidateUserSuffix}`)
+            ? candidateUserSuffix
+            : "";
           const roleKey = resolvedGroupRoles[index] || (index === 0 ? "manager" : "executor");
           const role = TERMINAL_SELF_GROUP_ROLE_META[roleKey]?.label || (index === 0 ? "管理者" : "执行者");
+          const roleSuffix = terminalSpecifiedTaskNormalizedSuffix(`${role}_${index + 1}`);
+          const fixedLength = memberBaseName.length + (memberBaseName ? 1 : 0) + roleSuffix.length;
+          const maxUserSuffixLength = Math.max(0, 120 - fixedLength - 1);
+          const boundedUserSuffix = effectiveUserSuffix && maxUserSuffixLength > 0
+            ? effectiveUserSuffix.slice(0, maxUserSuffixLength).trim()
+            : "";
           const suffix = terminalSpecifiedTaskNormalizedSuffix(
-            `${effectiveUserSuffix}_${role}_${index + 1}`,
+            [boundedUserSuffix, roleSuffix].filter(Boolean).join("_"),
           );
-          const desiredName = [baseTerminalName, suffix]
+          const desiredName = [memberBaseName, suffix]
             .filter(Boolean)
             .join("_")
             .slice(0, 120);

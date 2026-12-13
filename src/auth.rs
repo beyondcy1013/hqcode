@@ -1027,6 +1027,123 @@ pub(crate) async fn apply_api_preset_for_run(
     Ok(preset)
 }
 
+#[derive(Clone)]
+pub(crate) enum LiveCodexPresetSnapshot {
+    Api(String),
+    Auth(String),
+    Raw {
+        auth_json: Option<Vec<u8>>,
+        config_toml: Option<Vec<u8>>,
+    },
+}
+
+async fn read_optional_bytes(path: &std::path::Path, label: &str) -> ApiResult<Option<Vec<u8>>> {
+    match tokio::fs::read(path).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(map_internal(&format!("读取 {label} 失败"), anyhow::Error::from(err))),
+    }
+}
+
+async fn write_or_remove_optional_bytes(
+    path: &std::path::Path,
+    bytes: Option<&[u8]>,
+    label: &str,
+) -> ApiResult<()> {
+    match bytes {
+        Some(content) => {
+            if let Some(parent) = path.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|err| map_internal(&format!("创建 {label} 目录失败"), anyhow::Error::from(err)))?;
+            }
+            tokio::fs::write(path, content)
+                .await
+                .map_err(|err| map_internal(&format!("恢复 {label} 失败"), anyhow::Error::from(err)))?;
+        }
+        None => match tokio::fs::remove_file(path).await {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(map_internal(&format!("清理 {label} 失败"), anyhow::Error::from(err)));
+            }
+        },
+    }
+    Ok(())
+}
+
+pub(crate) async fn apply_auth_preset_for_run(
+    state: &AppState,
+    preset_id: &str,
+    project_path: &str,
+) -> ApiResult<StoredAuthPreset> {
+    let _config_guard = lock_active_config_for_request(state).await;
+    let (_, preset) = apply_auth_preset_locked(state, preset_id, project_path, true).await?;
+    Ok(preset)
+}
+
+pub(crate) async fn snapshot_live_codex_preset(
+    state: &AppState,
+) -> ApiResult<LiveCodexPresetSnapshot> {
+    if let Some(api_id) = current_api_preset_id(state).await? {
+        return Ok(LiveCodexPresetSnapshot::Api(api_id));
+    }
+    let auth_files = terminal_auth_files(state)?;
+    let auth_targets = terminal_auth_write_targets(state)?;
+    let _ = apply::capture_live_login_auth_into_presets_for_targets(state, &auth_targets).await;
+    let current_auth = read_current_auth_state(&auth_files.auth_file)
+        .await
+        .ok()
+        .flatten();
+    if let Some(login) = current_auth.as_ref().and_then(CurrentAuthState::as_login) {
+        let presets = state.auth_manager.auth_presets_snapshot();
+        if let Some(found) = presets.iter().find(|preset| &preset.auth == login) {
+            return Ok(LiveCodexPresetSnapshot::Auth(found.id.clone()));
+        }
+    }
+    let auth_json = read_optional_bytes(&auth_files.auth_file, "auth.json").await?;
+    let config_toml = read_optional_bytes(&auth_files.config_file, "config.toml").await?;
+    Ok(LiveCodexPresetSnapshot::Raw {
+        auth_json,
+        config_toml,
+    })
+}
+
+pub(crate) async fn restore_live_codex_preset(
+    state: &AppState,
+    snapshot: &LiveCodexPresetSnapshot,
+    project_path: &str,
+) -> ApiResult<()> {
+    match snapshot {
+        LiveCodexPresetSnapshot::Api(id) => {
+            apply_api_preset_for_run(state, id, project_path).await?;
+            Ok(())
+        }
+        LiveCodexPresetSnapshot::Auth(id) => {
+            apply_auth_preset_for_run(state, id, project_path).await?;
+            Ok(())
+        }
+        LiveCodexPresetSnapshot::Raw {
+            auth_json,
+            config_toml,
+        } => {
+            let _config_guard = lock_active_config_for_request(state).await;
+            let auth_targets = terminal_auth_write_targets(state)?;
+            for target in &auth_targets {
+                write_or_remove_optional_bytes(&target.auth_file, auth_json.as_deref(), "auth.json")
+                    .await?;
+                write_or_remove_optional_bytes(
+                    &target.config_file,
+                    config_toml.as_deref(),
+                    "config.toml",
+                )
+                .await?;
+            }
+            Ok(())
+        }
+    }
+}
+
 pub async fn acknowledge_removed_preset_run_lease(
     AxumPath(lease_id): AxumPath<String>,
 ) -> Json<serde_json::Value> {
@@ -3009,14 +3126,22 @@ pub async fn update_claude_preset(
     }))
 }
 
-pub async fn refresh_auth_preset_quota(
-    State(state): State<AppState>,
-    AxumPath(preset_id): AxumPath<String>,
-) -> ApiResult<Json<SaveAuthPresetResponse>> {
-    let _active_config_guard = apply::lock_active_config_for_request(&state).await;
-    let auth_files = terminal_auth_files(&state)?;
-    let auth_targets = terminal_auth_write_targets(&state)?;
-    apply::capture_live_login_auth_into_presets_for_targets(&state, &auth_targets).await?;
+pub(crate) async fn refresh_auth_preset_quota_internal(
+    state: &AppState,
+    preset_id: &str,
+) -> ApiResult<StoredAuthPreset> {
+    let (preset, _) = refresh_auth_preset_quota_with_current(state, preset_id).await?;
+    Ok(preset)
+}
+
+async fn refresh_auth_preset_quota_with_current(
+    state: &AppState,
+    preset_id: &str,
+) -> ApiResult<(StoredAuthPreset, Option<CurrentAuthState>)> {
+    let _active_config_guard = apply::lock_active_config_for_request(state).await;
+    let auth_files = terminal_auth_files(state)?;
+    let auth_targets = terminal_auth_write_targets(state)?;
+    apply::capture_live_login_auth_into_presets_for_targets(state, &auth_targets).await?;
     let mut presets = state.auth_manager.auth_presets_snapshot();
     let Some(index) = presets.iter().position(|preset| preset.id == preset_id) else {
         return Err(AppError::not_found("找不到指定的 auth 预设。"));
@@ -3057,6 +3182,16 @@ pub async fn refresh_auth_preset_quota(
             .ok()
             .flatten()
     };
+
+    Ok((preset, refreshed_current_auth))
+}
+
+pub async fn refresh_auth_preset_quota(
+    State(state): State<AppState>,
+    AxumPath(preset_id): AxumPath<String>,
+) -> ApiResult<Json<SaveAuthPresetResponse>> {
+    let (preset, refreshed_current_auth) =
+        refresh_auth_preset_quota_with_current(&state, &preset_id).await?;
 
     Ok(Json(SaveAuthPresetResponse {
         ok: true,

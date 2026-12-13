@@ -48,6 +48,7 @@ function createDeleteSessionSandbox({
     console,
     state,
     TERMINAL_CLOSE_GRACE_MS: 5000,
+    TERMINAL_EXPERIENCE_SAVE_GRACE_MS: 6000,
     window: windowObj,
     createSessionButton,
     async requestJson(url, options) {
@@ -588,4 +589,311 @@ test("deleteSession continues delayed close when timed-out /hide is confirmed by
     `expected POST /close after timed-out hide reconciled, got: ${JSON.stringify(calls)}`,
   );
   assert.equal(env.state.sessions.some((s) => s.id === "timeout-target"), false);
+});
+
+test("saveExperienceAndCloseSession shows cancel button for only terminal and mouse cancel skips scheduling", async () => {
+  const scheduled = [];
+  const env = createDeleteSessionSandbox({
+    sessions: [{ id: "only-save", name: "唯一落盘终端", path: "workspace-a", hidden: false }],
+    activeSessionId: "only-save",
+    withTimers: true,
+  });
+  const button = { hidden: true, dataset: {} };
+  env.sandbox.document = { getElementById: (id) => id === "cancel-close-session" ? button : null };
+  env.sandbox.closeSessionRenameEditor = () => {};
+  env.sandbox.hiddenSessionSelectEl = null;
+  env.sandbox.updateSessionIdleState = () => {};
+  env.sandbox.scheduleTerminalExperienceSave = async (session) => {
+    scheduled.push(session.id);
+    return { ok: true };
+  };
+
+  const pending = env.sandbox.saveExperienceAndCloseSession(env.state.sessions[0]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(env.state.activeSessionId, "");
+  assert.equal(button.hidden, false);
+  assert.equal(button.dataset.sessionId, "only-save");
+  assert.equal(button.textContent, "取消关闭 (6s)");
+  assert.equal([...env.pendingTimers.values()][0]?.delay, 6000);
+  assert.equal(scheduled.length, 0, "must not schedule experience save before grace timer expires");
+
+  assert.equal(await env.sandbox.cancelTerminalCloseFromButton(button.dataset.sessionId), true);
+  await pending;
+  await env.flushAllTimers();
+  assert.equal(button.hidden, true);
+  assert.equal(button.textContent, "取消关闭");
+  assert.equal(env.state.activeSessionId, "only-save");
+  assert.equal(env.state.sessions[0].hidden, false);
+  assert.equal(scheduled.length, 0, "cancelled save-and-close must never schedule experience save");
+  assert.equal(env.requestedJson.some(({ url }) => url.endsWith("/close")), false);
+
+  const requestCount = env.requestedJson.length;
+  assert.equal(await env.sandbox.cancelTerminalCloseFromButton("only-save"), false);
+  assert.equal(env.requestedJson.length, requestCount);
+});
+
+test("saveExperienceAndCloseSession schedules experience save only after grace expires and clears cancel button", async () => {
+  const scheduled = [];
+  const env = createDeleteSessionSandbox({
+    sessions: [
+      { id: "save-target", name: "落盘目标", path: "workspace-a", hidden: false },
+      { id: "survivor", name: "survivor", path: "workspace-a", hidden: false },
+    ],
+    activeSessionId: "save-target",
+    withTimers: true,
+  });
+  const button = { hidden: true, dataset: {} };
+  env.sandbox.document = { getElementById: (id) => id === "cancel-close-session" ? button : null };
+  env.sandbox.scheduleTerminalExperienceSave = async (session, opts) => {
+    scheduled.push({ id: session.id, delayMs: opts?.delayMs });
+    return { ok: true };
+  };
+
+  const pending = env.sandbox.saveExperienceAndCloseSession(env.state.sessions[0]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(button.hidden, false);
+  assert.equal(button.dataset.sessionId, "save-target");
+  assert.equal(button.textContent, "取消关闭 (6s)");
+  assert.equal([...env.pendingTimers.values()][0]?.delay, 6000);
+  assert.equal(scheduled.length, 0);
+
+  await env.flushAllTimers();
+  await pending;
+  assert.equal(button.hidden, true);
+  assert.deepEqual(scheduled, [{ id: "save-target", delayMs: 1000 }]);
+  assert.equal(env.state.sessions.find((s) => s.id === "save-target")?.hidden, true);
+  assert.equal(env.requestedJson.some(({ url }) => url.endsWith("/close")), false);
+});
+
+test("saveExperienceAndCloseSession and deleteSession share LIFO cancel button stack", async () => {
+  const scheduled = [];
+  const env = createDeleteSessionSandbox({
+    sessions: [
+      { id: "s1", name: "终端1", path: "workspace-a", hidden: false },
+      { id: "s2", name: "终端2", path: "workspace-a", hidden: false },
+      { id: "s3", name: "终端3", path: "workspace-a", hidden: false },
+    ],
+    activeSessionId: "s1",
+    withTimers: true,
+  });
+  const button = { hidden: true, dataset: {} };
+  env.sandbox.document = { getElementById: (id) => id === "cancel-close-session" ? button : null };
+  env.sandbox.closeSessionRenameEditor = () => {};
+  env.sandbox.hiddenSessionSelectEl = null;
+  env.sandbox.updateSessionIdleState = () => {};
+  env.sandbox.scheduleTerminalExperienceSave = async (session) => {
+    scheduled.push(session.id);
+    return { ok: true };
+  };
+
+  const p1 = env.sandbox.saveExperienceAndCloseSession(env.state.sessions[0]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(button.hidden, false);
+  assert.equal(button.dataset.sessionId, "s1");
+
+  const p2 = env.sandbox.deleteSession(env.state.sessions[1]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(button.dataset.sessionId, "s2");
+
+  assert.equal(await env.sandbox.cancelTerminalCloseFromButton(button.dataset.sessionId), true);
+  assert.equal(button.hidden, false);
+  assert.equal(button.dataset.sessionId, "s1");
+
+  assert.equal(await env.sandbox.cancelTerminalCloseFromButton(button.dataset.sessionId), true);
+  assert.equal(button.hidden, true);
+
+  await Promise.all([p1, p2]);
+  await env.flushAllTimers();
+  assert.deepEqual(scheduled, []);
+  assert.equal(env.requestedJson.some(({ url }) => url.endsWith("/close")), false);
+});
+
+test("saveExperienceAndCloseSession aborts when cancelled during in-flight hide, hide fails, or externally restored", async () => {
+  // 1. Cancel during in-flight hide
+  {
+    let resolveHide;
+    const hidePromise = new Promise((resolve) => { resolveHide = resolve; });
+    const calls = [];
+    const scheduled = [];
+    const env = createDeleteSessionSandbox({
+      sessions: [
+        { id: "inflight-save", name: "inflight_save", path: "workspace-a", hidden: false },
+        { id: "survivor", name: "survivor", path: "workspace-a", hidden: false },
+      ],
+      activeSessionId: "inflight-save",
+      withTimers: true,
+    });
+    env.sandbox.closeSessionRenameEditor = () => {};
+    env.sandbox.hiddenSessionSelectEl = null;
+    env.sandbox.updateSessionIdleState = () => {};
+    env.sandbox.scheduleTerminalExperienceSave = async (session) => {
+      scheduled.push(session.id);
+      return { ok: true };
+    };
+    env.sandbox.requestJson = async (url, options = {}) => {
+      calls.push([options.method || "GET", url]);
+      if (options.method === "PUT" && url.endsWith("/hide")) return hidePromise;
+      if (options.method === "PUT" && url.endsWith("/restore")) {
+        return { id: "inflight-save", name: "inflight_save", hidden: false, idle: false };
+      }
+      return {};
+    };
+    const pending = env.sandbox.saveExperienceAndCloseSession(env.state.sessions[0]);
+    await Promise.resolve();
+    const restore = env.sandbox.restoreHiddenSession("inflight-save", { fromUndoShortcut: true });
+    await Promise.resolve();
+    resolveHide({ id: "inflight-save", name: "inflight_save", hidden: true, idle: false });
+    await Promise.all([pending, restore]);
+    await env.flushAllTimers();
+    assert.deepEqual(scheduled, []);
+    const hideIdx = calls.findIndex(([m, u]) => m === "PUT" && u.endsWith("/hide"));
+    const restoreIdx = calls.findIndex(([m, u]) => m === "PUT" && u.endsWith("/restore"));
+    assert.ok(hideIdx >= 0 && restoreIdx > hideIdx);
+  }
+
+  // 2. Hide fails -> rolls back and never schedules
+  {
+    const scheduled = [];
+    const env = createDeleteSessionSandbox({
+      sessions: [
+        { id: "fail-save", name: "fail_save", path: "workspace-a", hidden: false },
+        { id: "survivor", name: "survivor", path: "workspace-a", hidden: false },
+      ],
+      activeSessionId: "fail-save",
+      withTimers: true,
+    });
+    const button = { hidden: true, dataset: {} };
+    env.sandbox.document = { getElementById: (id) => id === "cancel-close-session" ? button : null };
+    env.sandbox.scheduleTerminalExperienceSave = async (session) => {
+      scheduled.push(session.id);
+      return { ok: true };
+    };
+    env.sandbox.requestJson = async (url, options = {}) => {
+      if (options.method === "PUT" && url.endsWith("/hide")) throw new Error("hide rejected");
+      return {};
+    };
+    await env.sandbox.saveExperienceAndCloseSession(env.state.sessions[0]);
+    await env.flushAllTimers();
+    assert.equal(button.hidden, true);
+    assert.equal(env.state.activeSessionId, "fail-save");
+    assert.equal(env.state.sessions[0].hidden, false);
+    assert.deepEqual(scheduled, []);
+  }
+
+  // 3. External restore during grace period -> aborts scheduling
+  {
+    const scheduled = [];
+    const env = createDeleteSessionSandbox({
+      sessions: [
+        { id: "ext-save", name: "ext_save", path: "workspace-a", hidden: false },
+        { id: "survivor", name: "survivor", path: "workspace-a", hidden: false },
+      ],
+      activeSessionId: "ext-save",
+      withTimers: true,
+    });
+    env.sandbox.scheduleTerminalExperienceSave = async (session) => {
+      scheduled.push(session.id);
+      return { ok: true };
+    };
+    env.sandbox.requestJson = async (url, options = {}) => {
+      if (options.method === "PUT" && url.endsWith("/hide")) {
+        return { id: "ext-save", name: "ext_save", path: "workspace-a", idle: false, hidden: true };
+      }
+      if (url.startsWith("/api/terminal/sessions?")) {
+        return {
+          sessions: [
+            { id: "ext-save", name: "ext_save", path: "workspace-a", idle: false, hidden: false },
+            { id: "survivor", name: "survivor", path: "workspace-a", idle: false, hidden: false },
+          ],
+          path: "workspace-a",
+          display_path: "/workspace-a",
+        };
+      }
+      return {};
+    };
+    const pending = env.sandbox.saveExperienceAndCloseSession(env.state.sessions[0]);
+    await new Promise((resolve) => setImmediate(resolve));
+    await env.sandbox.loadSessions({ preferredSessionId: "survivor", preserveCurrentList: true });
+    await env.flushAllTimers();
+    await pending;
+    assert.deepEqual(scheduled, []);
+  }
+});
+
+test("saveExperienceAndCloseSession continues grace and schedules when timed-out /hide is confirmed", async () => {
+  const scheduled = [];
+  const env = createDeleteSessionSandbox({
+    sessions: [
+      { id: "timeout-save", name: "timeout_save", path: "workspace-a", hidden: false },
+      { id: "survivor", name: "survivor", path: "workspace-a", hidden: false },
+    ],
+    activeSessionId: "timeout-save",
+    withTimers: true,
+  });
+  env.sandbox.scheduleTerminalExperienceSave = async (session) => {
+    scheduled.push(session.id);
+    return { ok: true };
+  };
+  env.sandbox.requestJson = async (url, options = {}) => {
+    if (options.method === "PUT" && url.endsWith("/hide")) {
+      throw new Error("请求超时");
+    }
+    if (url.startsWith("/api/terminal/sessions?")) {
+      return {
+        sessions: [
+          { id: "timeout-save", name: "timeout_save", path: "workspace-a", idle: false, hidden: true },
+          { id: "survivor", name: "survivor", path: "workspace-a", idle: false, hidden: false },
+        ],
+        path: "workspace-a",
+        display_path: "/workspace-a",
+      };
+    }
+    return {};
+  };
+
+  await env.sandbox.saveExperienceAndCloseSession(env.state.sessions[0]);
+  assert.equal(scheduled.length, 0);
+  assert.equal(env.pendingTimers.size, 1);
+
+  await env.flushAllTimers();
+  assert.deepEqual(scheduled, ["timeout-save"]);
+});
+
+test("saveExperienceAndCloseSession cancels scheduled backend task if restored while schedule request is in flight", async () => {
+  let resolveSchedule;
+  const schedulePromise = new Promise((resolve) => { resolveSchedule = resolve; });
+  const cancelledTasks = [];
+  const env = createDeleteSessionSandbox({
+    sessions: [
+      { id: "inflight-sched", name: "inflight_sched", path: "workspace-a", hidden: false },
+      { id: "survivor", name: "survivor", path: "workspace-a", hidden: false },
+    ],
+    activeSessionId: "inflight-sched",
+    withTimers: true,
+  });
+  env.sandbox.closeSessionRenameEditor = () => {};
+  env.sandbox.hiddenSessionSelectEl = null;
+  env.sandbox.updateSessionIdleState = () => {};
+  env.sandbox.scheduleTerminalExperienceSave = () => schedulePromise;
+  env.sandbox.cancelScheduledTerminalExperienceSave = async (taskId) => {
+    cancelledTasks.push(taskId);
+    return true;
+  };
+  env.sandbox.requestJson = async (url, options = {}) => {
+    if (options.method === "PUT" && url.endsWith("/hide")) {
+      return { id: "inflight-sched", name: "inflight_sched", path: "workspace-a", hidden: true, idle: false };
+    }
+    if (options.method === "PUT" && url.endsWith("/restore")) {
+      return { id: "inflight-sched", name: "inflight_sched", path: "workspace-a", hidden: false, idle: false };
+    }
+    return {};
+  };
+
+  const pending = env.sandbox.saveExperienceAndCloseSession(env.state.sessions[0]);
+  await env.flushAllTimers();
+  await env.sandbox.restoreHiddenSession("inflight-sched", { fromUndoShortcut: true });
+  resolveSchedule({ ok: true, task: { id: "task-inflight-1" } });
+  await pending;
+  assert.deepEqual(cancelledTasks, ["task-inflight-1"]);
+  assert.equal(env.state.sessions.find((s) => s.id === "inflight-sched")?.hidden, false);
 });

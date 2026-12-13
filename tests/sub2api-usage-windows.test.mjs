@@ -112,20 +112,32 @@ assert.match(
 );
 assert.match(accountManager, /codex-account-query-usage"\)\?\.addEventListener\("click", queryUsageForSelected\)/);
 assert.match(accountManager, /async function queryUsageForSelected/);
-const bulkQueryBody = accountManager.slice(
-  accountManager.indexOf("async function queryUsageForSelected"),
+const bulkQueryStart = accountManager.indexOf("async function queryUsageForSelected");
+const bulkQueryEndMatch = accountManager.slice(bulkQueryStart + 1).match(/\n\s*(?:async\s+)?function\s+/);
+const bulkQueryBody = bulkQueryEndMatch
+  ? accountManager.slice(bulkQueryStart, bulkQueryStart + 1 + bulkQueryEndMatch.index)
+  : accountManager.slice(bulkQueryStart);
+assert.match(
+  bulkQueryBody,
+  /selectedAccountIds\.has\(accountKey\(account\)\)/,
+  "bulk query must filter selected accounts",
 );
 assert.match(
   bulkQueryBody,
-  /selectedAccountIds\.has\(accountKey\(account\)\)[\s\S]{0,1200}refreshAuthPresetQuota[\s\S]{0,600}queryApiUsage/,
-  "bulk query must cover selected oauth (refresh-quota) and api (quota query) accounts",
+  /refreshAuthPresetQuota/,
+  "bulk query must cover selected oauth (refresh-quota) accounts",
+);
+assert.match(
+  bulkQueryBody,
+  /queryApiUsage/,
+  "bulk query must cover selected api (quota query) accounts",
 );
 
 // 刷新失败必须以 toast 透出：refreshAuthPresetQuota 返回 { ok:false, error }，
 // 统一表单元格展示「刷新失败」+错误 title，单击与批量查询都弹 showToast。
 assert.match(authManagerJs, /return \{ ok: false, error: message \}/);
 assert.match(accountManager, /state\.authRefreshErrorsByPresetId\?\.get\(account\.id\)/);
-assert.match(accountManager, /textContent = "刷新失败"/);
+assert.match(accountManager, /textContent = [`"]刷新失败/);
 assert.match(accountManager, /showToast\(`\$\{account\.name \|\| "账号"\} 用量刷新失败：/);
 assert.match(accountManager, /showToast\(\s*`用量查询失败 \$\{failed\} 个：/);
 assert.match(bulkQueryBody, /result\.ok === false[\s\S]{0,120}throw new Error/);

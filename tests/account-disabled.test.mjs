@@ -222,7 +222,7 @@ function testCodexAccountManagerDisabled() {
   return (async () => {
     // 1. Verify OAuth quota refresh skips disabled account oa-1, keeps disabled rows below,
     // and renders active enabled oa-3 with clickable "重新切换到此账号".
-    sandbox.state.authPresetRefreshErrors = new Map([["oa-2", "refresh_token expired"]]);
+    sandbox.state.authRefreshErrorsByPresetId = new Map([["oa-2", "refresh_token expired"]]);
     menuItemsCaptured.length = 0;
     await sandbox.window.loadAccountsForKind("oauth");
     assert.equal(listEl.children.length, 4);
@@ -435,7 +435,7 @@ function testAgyDisabled() {
     assert.ok(listEl.children[1].classList.contains("disabled-row"), "AGY disabled row is rendered below");
 
     calls.length = 0;
-    await handlers["quotaAll:click"]();
+    await sandbox.window.agyManager.quotaAll();
     assert.ok(calls.some(([, u]) => u === "/api/agy/presets/agy-2/quota"));
     assert.ok(!calls.some(([, u]) => u === "/api/agy/presets/agy-1/quota"), "AGY quotaAll skips disabled");
 

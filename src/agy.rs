@@ -737,6 +737,45 @@ pub(crate) fn extract_weekly_reset_time_millis(quota_summary: &Value, now_ms: u6
     gemini_earliest.or(any_earliest)
 }
 
+pub(crate) fn extract_weekly_remaining_fraction(quota_cache: &Value) -> Option<f64> {
+    let summary = quota_cache
+        .get("quotaSummary")
+        .filter(|v| v.is_object())
+        .unwrap_or(quota_cache);
+    let groups = summary.get("groups").and_then(Value::as_array)?;
+    let mut gemini_min: Option<f64> = None;
+    let mut any_min: Option<f64> = None;
+    for group in groups {
+        let is_gemini = is_gemini_group(group);
+        let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
+            continue;
+        };
+        for bucket in buckets {
+            let window = bucket.get("window").and_then(Value::as_str).unwrap_or("");
+            let bucket_id = bucket
+                .get("bucketId")
+                .or_else(|| bucket.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if window != "weekly" && !bucket_id.to_ascii_lowercase().contains("weekly") {
+                continue;
+            }
+            let Some(frac) = bucket
+                .get("remainingFraction")
+                .and_then(Value::as_f64)
+                .filter(|f| f.is_finite())
+            else {
+                continue;
+            };
+            if is_gemini {
+                gemini_min = Some(gemini_min.map_or(frac, |cur| cur.min(frac)));
+            }
+            any_min = Some(any_min.map_or(frac, |cur| cur.min(frac)));
+        }
+    }
+    gemini_min.or(any_min)
+}
+
 fn find_weekly_reset_time(quota_summary: &Value) -> Option<String> {
     let groups = quota_summary.get("groups").and_then(Value::as_array)?;
     for group in groups {
@@ -919,6 +958,13 @@ pub(crate) fn synthesize_gemini_quota_summary(quota_summary: &mut Value, models:
     modified
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct AgyAccountWarmupTarget {
+    pub id: String,
+    pub name: String,
+    pub quota_cache: Value,
+}
+
 impl Manager {
     pub(crate) fn load(app_dir: PathBuf, home: PathBuf) -> Self {
         let file = app_dir.join("webclx-agy-accounts.json");
@@ -945,6 +991,43 @@ impl Manager {
         accounts
             .iter()
             .any(|acc| acc.id == id && !acc.disabled && !acc.token.is_null())
+    }
+    pub(crate) fn enabled_account_snapshots(
+        &self,
+        ids: Option<&[String]>,
+    ) -> Vec<AgyAccountWarmupTarget> {
+        let accounts = self.read_accounts();
+        let enabled: Vec<&Account> = accounts
+            .iter()
+            .filter(|acc| !acc.disabled && !acc.token.is_null())
+            .collect();
+        let to_target = |acc: &Account| AgyAccountWarmupTarget {
+            id: acc.id.clone(),
+            name: if !acc.name.trim().is_empty() {
+                acc.name.trim().to_string()
+            } else if !acc.email.trim().is_empty() {
+                acc.email.trim().to_string()
+            } else {
+                acc.id.clone()
+            },
+            quota_cache: acc.quota_cache.clone(),
+        };
+        if let Some(requested_ids) = ids.filter(|slice| !slice.is_empty()) {
+            let mut seen = HashSet::new();
+            let mut ordered = Vec::new();
+            for req_id in requested_ids {
+                let trimmed = req_id.trim();
+                if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+                    continue;
+                }
+                if let Some(acc) = enabled.iter().find(|acc| acc.id == trimmed) {
+                    ordered.push(to_target(acc));
+                }
+            }
+            ordered
+        } else {
+            enabled.into_iter().map(to_target).collect()
+        }
     }
     fn read_accounts(&self) -> std::sync::RwLockReadGuard<'_, Vec<Account>> {
         crate::lock_or_recover!(self.accounts.read())
@@ -1435,6 +1518,89 @@ impl Manager {
     }
     pub(crate) fn import_refresh_accounts(&self, body: &Value) -> Result<Value, String> {
         let items = collect_import_items(body)?;
+        self.import_refresh_items(&items, &HashMap::new())
+    }
+    pub(crate) async fn import_refresh_accounts_async(&self, body: &Value) -> Result<Value, String> {
+        self.import_refresh_accounts_with_endpoints(body, AGY_TOKEN_ENDPOINT, AGY_USERINFO_ENDPOINT)
+            .await
+    }
+    async fn import_refresh_accounts_with_endpoints(
+        &self,
+        body: &Value,
+        token_endpoint: &str,
+        userinfo_endpoint: &str,
+    ) -> Result<Value, String> {
+        let mut items = collect_import_items(body)?;
+        if items.is_empty() {
+            return Err("没有可导入的账号".into());
+        }
+        let mut resolve_errors = HashMap::new();
+        for (index, item) in items.iter_mut().enumerate() {
+            if !item.is_object() {
+                continue;
+            }
+            let has_explicit_email = non_empty_str(item, &["email", "id_token_email"]).is_some()
+                || !extract_token_email(item).is_empty();
+            if has_explicit_email {
+                continue;
+            }
+            let Some(refresh) = non_empty_str(item, &["refresh_token", "refreshToken"])
+                .or_else(|| oauth_material(item).1)
+            else {
+                continue;
+            };
+            if !valid_refresh_token(&refresh) {
+                continue;
+            }
+            let existing_email = {
+                let accounts = self.read_accounts();
+                accounts.iter().find_map(|account| {
+                    if oauth_material(&account.token).1.as_deref() == Some(refresh.as_str()) {
+                        normalize_email(&account.email).ok()
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(email) = existing_email {
+                if let Some(map) = item.as_object_mut() {
+                    map.insert("email".to_string(), Value::String(email));
+                }
+                continue;
+            }
+            match resolve_email_from_refresh_token(
+                &refresh,
+                Some(&*item),
+                token_endpoint,
+                userinfo_endpoint,
+            )
+            .await
+            {
+                Ok((email, rotated_refresh)) => {
+                    if let Some(map) = item.as_object_mut() {
+                        map.insert("email".to_string(), Value::String(email));
+                        if let Some(rot) = rotated_refresh {
+                            if valid_refresh_token(&rot) {
+                                map.insert("refresh_token".to_string(), Value::String(rot));
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    resolve_errors.insert(
+                        index,
+                        format!("缺少 email，且通过 OAuth 解析邮箱失败: {err}"),
+                    );
+                }
+            }
+        }
+        self.import_refresh_items(&items, &resolve_errors)
+    }
+    fn import_refresh_items(
+        &self,
+        items: &[Value],
+        resolve_errors: &HashMap<usize, String>,
+    ) -> Result<Value, String> {
         if items.is_empty() {
             return Err("没有可导入的账号".into());
         }
@@ -1451,6 +1617,10 @@ impl Manager {
                 errors.push(format!("{label}不是对象"));
                 continue;
             }
+            let note = auth_core::sanitize_optional_text(non_empty_str(
+                item,
+                &["note", "remark", "two_fa", "totp_secret"],
+            ));
             let email_candidate = non_empty_str(item, &["email", "id_token_email"])
                 .unwrap_or_else(|| extract_token_email(item));
             let email =
@@ -1458,7 +1628,11 @@ impl Manager {
                     Some(Ok(email)) => email,
                     _ => {
                         skipped += 1;
-                        errors.push(format!("{label}缺少有效 email"));
+                        if let Some(err) = resolve_errors.get(&index) {
+                            errors.push(format!("{label}{err}"));
+                        } else {
+                            errors.push(format!("{label}缺少有效 email"));
+                        }
                         continue;
                     }
                 };
@@ -1482,6 +1656,9 @@ impl Manager {
                 if let Some(found) = find_import_target(&accounts, &email, &refresh) {
                     write_refresh_token(&mut accounts[found], &refresh);
                     accounts[found].email = email;
+                    if let Some(next_note) = note.clone() {
+                        accounts[found].note = Some(next_note);
+                    }
                     accounts[found].saved_at = now();
                 }
                 continue;
@@ -1491,6 +1668,9 @@ impl Manager {
                 accounts[found].email = email.clone();
                 if accounts[found].name.trim().is_empty() {
                     accounts[found].name = default_account_name(&email);
+                }
+                if let Some(next_note) = note.clone() {
+                    accounts[found].note = Some(next_note);
                 }
                 accounts[found].saved_at = now();
                 updated += 1;
@@ -1505,7 +1685,7 @@ impl Manager {
                     settings: Value::Null,
                     current: false,
                     disabled: false,
-        note: None,
+                    note: note.clone(),
                     saved_at: now(),
                     last_switch_at: None,
                     quota_cache: Value::Null,
@@ -3046,11 +3226,228 @@ fn upsert_token_into_accounts(
     Ok((accounts.len() - 1, true))
 }
 
+async fn resolve_email_from_refresh_token(
+    refresh_token: &str,
+    token_hint: Option<&Value>,
+    token_endpoint: &str,
+    userinfo_endpoint: &str,
+) -> Result<(String, Option<String>), String> {
+    let (client_id, client_secret) = agy_oauth_client_credentials_from_token(token_hint)?;
+    let mut builder = Client::builder().timeout(std::time::Duration::from_secs(AGY_HTTP_TIMEOUT_SECS));
+    if token_endpoint.starts_with("http://127.0.0.1")
+        || token_endpoint.starts_with("http://localhost")
+        || userinfo_endpoint.starts_with("http://127.0.0.1")
+        || userinfo_endpoint.starts_with("http://localhost")
+    {
+        builder = builder.no_proxy();
+    }
+    let client = builder
+        .build()
+        .map_err(|error| format!("构造 HTTP 客户端失败: {error}"))?;
+    let response = client
+        .post(token_endpoint)
+        .form(&[
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+        ])
+        .send()
+        .await
+        .map_err(|error| {
+            auth_core::format_reqwest_error("OAuth 刷新解析邮箱请求", &error, AGY_HTTP_TIMEOUT_SECS)
+        })?;
+    let status = response.status();
+    let body: Value = response.json().await.map_err(|error| {
+        auth_core::format_reqwest_error("读取 OAuth 刷新响应", &error, AGY_HTTP_TIMEOUT_SECS)
+    })?;
+    if !status.is_success() {
+        let detail = body
+            .get("error_description")
+            .or_else(|| body.get("error"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| body.to_string());
+        return Err(format!("OAuth 刷新失败 ({status}): {detail}"));
+    }
+    let rotated_refresh = body
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
+    let mut email_candidate = extract_token_email(&body);
+    if email_candidate.is_empty() {
+        if let Some(access_token) = body
+            .get("access_token")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            if let Ok(userinfo_resp) = client
+                .get(userinfo_endpoint)
+                .bearer_auth(access_token)
+                .header("user-agent", AGY_USER_AGENT)
+                .send()
+                .await
+            {
+                if userinfo_resp.status().is_success() {
+                    if let Ok(userinfo) = userinfo_resp.json::<Value>().await {
+                        if let Some(em) = non_empty_str(&userinfo, &["email"]) {
+                            email_candidate = em;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let email = normalize_email(&email_candidate)
+        .map_err(|_| "OAuth 响应未包含有效邮箱".to_string())?;
+    Ok((email, rotated_refresh))
+}
+
+const RECENT_IMPORT_WINDOW_SECS: u64 = 600;
+const MAX_RECENT_IMPORT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+fn resolve_workspace_import_file(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('.')
+        || !trimmed.to_ascii_lowercase().ends_with(".json")
+    {
+        return Err("无效的 JSON 文件名".to_string());
+    }
+    let components: Vec<_> = Path::new(trimmed).components().collect();
+    if !matches!(components.as_slice(), [std::path::Component::Normal(_)]) {
+        return Err("只允许导入工作区根目录下的直接 JSON 文件".to_string());
+    }
+    let path = root.join(trimmed);
+    let meta = fs::metadata(&path).map_err(|_| "找不到指定 JSON 文件".to_string())?;
+    if !meta.is_file() {
+        return Err("目标路径不是普通文件".to_string());
+    }
+    if meta.len() > MAX_RECENT_IMPORT_FILE_BYTES {
+        return Err("JSON 文件体积超过 2MB 限制".to_string());
+    }
+    Ok(path)
+}
+
+fn inspect_agy_import_json_file(path: &Path) -> Option<(usize, Vec<String>)> {
+    let raw = fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim().trim_start_matches('\u{feff}');
+    let parsed: Value = serde_json::from_str(trimmed).ok()?;
+    let items = collect_import_items(&parsed).ok()?;
+    let mut count = 0usize;
+    let mut emails = Vec::new();
+    let mut seen_emails = HashSet::new();
+    for item in &items {
+        if !item.is_object() {
+            continue;
+        }
+        let has_valid_refresh = non_empty_str(item, &["refresh_token", "refreshToken"])
+            .or_else(|| oauth_material(item).1)
+            .is_some_and(|token| valid_refresh_token(&token));
+        if !has_valid_refresh {
+            continue;
+        }
+        count += 1;
+        let email_candidate = non_empty_str(item, &["email", "id_token_email"])
+            .unwrap_or_else(|| extract_token_email(item));
+        if let Ok(email) = normalize_email(&email_candidate) {
+            let key = email.to_ascii_lowercase();
+            if seen_emails.insert(key) && emails.len() < 3 {
+                emails.push(email);
+            }
+        }
+    }
+    (count > 0).then_some((count, emails))
+}
+
+fn scan_recent_workspace_import_files(
+    root: &Path,
+    display_root: &Path,
+    window_secs: u64,
+) -> Value {
+    let now_sys = std::time::SystemTime::now();
+    let mut candidates: Vec<(u64, String, Value)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str().map(str::to_string) else {
+                continue;
+            };
+            if name.starts_with('.') || !name.to_ascii_lowercase().ends_with(".json") {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > MAX_RECENT_IMPORT_FILE_BYTES {
+                continue;
+            }
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            let modified_ago_secs = match now_sys.duration_since(modified) {
+                Ok(dur) => {
+                    let secs = dur.as_secs();
+                    if secs > window_secs {
+                        continue;
+                    }
+                    secs
+                }
+                Err(err) => {
+                    if err.duration().as_secs() > 60 {
+                        continue;
+                    }
+                    0
+                }
+            };
+            let Some((account_count, emails)) = inspect_agy_import_json_file(&path) else {
+                continue;
+            };
+            let modified_at = modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let display_path = display_root.join(&name).display().to_string();
+            candidates.push((
+                modified_at,
+                name.clone(),
+                json!({
+                    "name": name,
+                    "path": display_path,
+                    "modified_at": modified_at,
+                    "modified_ago_secs": modified_ago_secs,
+                    "size": meta.len(),
+                    "account_count": account_count,
+                    "emails": emails,
+                }),
+            ));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    candidates.truncate(10);
+    let files: Vec<Value> = candidates.into_iter().map(|(_, _, val)| val).collect();
+    json!({
+        "ok": true,
+        "workspace_root": display_root.display().to_string(),
+        "window_minutes": window_secs / 60,
+        "files": files,
+    })
+}
+
 fn collect_import_items(body: &Value) -> Result<Vec<Value>, String> {
     if let Some(text) = body.as_str() {
-        let parsed: Value = serde_json::from_str(text.trim().trim_start_matches('\u{feff}'))
-            .map_err(|_| "文本不是合法 JSON".to_string())?;
-        return collect_import_items(&parsed);
+        let trimmed = text.trim().trim_start_matches('\u{feff}');
+        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+            return collect_import_items(&parsed);
+        }
+        if trimmed.starts_with("1//") && valid_refresh_token(trimmed) {
+            return Ok(vec![json!({"refresh_token": trimmed})]);
+        }
+        return Err("文本不是合法 JSON".to_string());
     }
     if let Some(items) = body.as_array() {
         let mut out = Vec::with_capacity(items.len());
@@ -3148,8 +3545,63 @@ pub(crate) fn routes() -> axum::Router<crate::AppState> {
         .route(
             "/api/agy/presets/import",
             post(|State(s): State<crate::AppState>, Json(body): Json<Value>| async move {
-                match s.agy_manager.import_refresh_accounts(&body) {
+                match s.agy_manager.import_refresh_accounts_async(&body).await {
                     Ok(value) => (axum::http::StatusCode::OK, Json(value)),
+                    Err(error) => (
+                        axum::http::StatusCode::BAD_REQUEST,
+                        Json(json!({"ok": false, "error": error})),
+                    ),
+                }
+            }),
+        )
+        .route(
+            "/api/agy/presets/recent-import-files",
+            get(|State(s): State<crate::AppState>| async move {
+                Json(scan_recent_workspace_import_files(
+                    &s.workspace_root(),
+                    &s.workspace_display_root(),
+                    RECENT_IMPORT_WINDOW_SECS,
+                ))
+            }),
+        )
+        .route(
+            "/api/agy/presets/import-workspace-file",
+            post(|State(s): State<crate::AppState>, Json(body): Json<Value>| async move {
+                let name = body.get("name").and_then(Value::as_str).unwrap_or("");
+                let path = match resolve_workspace_import_file(&s.workspace_root(), name) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            Json(json!({"ok": false, "error": error})),
+                        );
+                    }
+                };
+                let raw = match fs::read_to_string(&path) {
+                    Ok(raw) => raw,
+                    Err(error) => {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            Json(json!({"ok": false, "error": format!("读取 JSON 文件失败: {error}")})),
+                        );
+                    }
+                };
+                let parsed: Value = match serde_json::from_str(raw.trim().trim_start_matches('\u{feff}')) {
+                    Ok(parsed) => parsed,
+                    Err(_) => {
+                        return (
+                            axum::http::StatusCode::BAD_REQUEST,
+                            Json(json!({"ok": false, "error": "文件内容不是合法 JSON"})),
+                        );
+                    }
+                };
+                match s.agy_manager.import_refresh_accounts_async(&parsed).await {
+                    Ok(mut value) => {
+                        if let Some(obj) = value.as_object_mut() {
+                            obj.insert("file".to_string(), json!(name.trim()));
+                        }
+                        (axum::http::StatusCode::OK, Json(value))
+                    }
                     Err(error) => (
                         axum::http::StatusCode::BAD_REQUEST,
                         Json(json!({"ok": false, "error": error})),
@@ -5865,5 +6317,228 @@ echo "OK"
         assert!(!scheduler.get(&sched_id).unwrap().enabled);
         manager.delete("agy-weekly-1").unwrap();
         assert!(scheduler.get(&sched_id).is_none());
+    }
+
+    #[test]
+    fn extract_weekly_remaining_fraction_handles_zero_positive_and_missing() {
+        let missing = json!({"ok": true});
+        assert_eq!(extract_weekly_remaining_fraction(&missing), None);
+
+        let zero_gemini = json!({
+            "quotaSummary": {
+                "groups": [
+                    {
+                        "displayName": "Claude and GPT models",
+                        "buckets": [{"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.5}]
+                    },
+                    {
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            {"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 1.0},
+                            {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.0}
+                        ]
+                    }
+                ]
+            }
+        });
+        assert_eq!(extract_weekly_remaining_fraction(&zero_gemini), Some(0.0));
+
+        let positive_direct = json!({
+            "groups": [
+                {
+                    "displayName": "Gemini Models",
+                    "buckets": [{"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.85}]
+                }
+            ]
+        });
+        assert_eq!(extract_weekly_remaining_fraction(&positive_direct), Some(0.85));
+    }
+
+    #[test]
+    fn import_refresh_accounts_persists_note_and_preserves_existing_note() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let app_dir = temp_app_dir("import-note");
+        let _cleanup = TempDirGuard(app_dir.clone());
+        let manager = Manager::load(app_dir.clone(), std::env::temp_dir());
+
+        // Import new account with 2FA note
+        let first = json!([
+            {
+                "email": "twofa.user@gmail.com",
+                "refresh_token": "1//first-refresh-token-value",
+                "note": "  5UYKJI4GGVWM543NTHSDP7AQWOZ3TYX5  "
+            }
+        ]);
+        let res1 = manager.import_refresh_accounts(&first).unwrap();
+        assert_eq!(res1["imported"], 1);
+        assert_eq!(
+            manager.list()[0]["note"],
+            json!("5UYKJI4GGVWM543NTHSDP7AQWOZ3TYX5")
+        );
+
+        // Re-import without note must preserve existing note
+        let second = json!([
+            {
+                "email": "twofa.user@gmail.com",
+                "refresh_token": "1//second-refresh-token-value"
+            }
+        ]);
+        let res2 = manager.import_refresh_accounts(&second).unwrap();
+        assert_eq!(res2["updated"], 1);
+        assert_eq!(
+            manager.list()[0]["note"],
+            json!("5UYKJI4GGVWM543NTHSDP7AQWOZ3TYX5")
+        );
+
+        // Re-import with a new note overwrites note
+        let third = json!([
+            {
+                "email": "twofa.user@gmail.com",
+                "refresh_token": "1//third-refresh-token-value",
+                "two_fa": "NEW2FASECRET123456"
+            }
+        ]);
+        let res3 = manager.import_refresh_accounts(&third).unwrap();
+        assert_eq!(res3["updated"], 1);
+        assert_eq!(manager.list()[0]["note"], json!("NEW2FASECRET123456"));
+    }
+
+    #[tokio::test]
+    async fn import_refresh_accounts_async_resolves_bare_refresh_token_email_via_oauth() {
+        use axum::{Json, Router, routing::post};
+        use base64::Engine;
+
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        struct ServerGuard(tokio::task::AbortHandle);
+        impl Drop for ServerGuard {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+
+        let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&json!({"email": "bare.resolved@gmail.com"})).unwrap(),
+        );
+        let id_token = format!("hdr.{payload_b64}.sig");
+        let app = Router::new().route(
+            "/token",
+            post(move || {
+                let tok = id_token.clone();
+                async move {
+                    Json(json!({
+                        "access_token": "ya29.mock-access",
+                        "expires_in": 3600,
+                        "id_token": tok,
+                        "token_type": "Bearer"
+                    }))
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let _guard = ServerGuard(server.abort_handle());
+
+        let token_url = format!("http://{addr}/token");
+        let userinfo_url = format!("http://{addr}/userinfo");
+
+        let app_dir = temp_app_dir("import-async-bare");
+        let _cleanup = TempDirGuard(app_dir.clone());
+        let manager = Manager::load(app_dir, std::env::temp_dir());
+
+        let body = json!([
+            {
+                "refresh_token": "1//052cylIeec_AKCgYIARAAGAUSSQF-bare-valid-tok",
+                "note": "5UYKJI4GGVWM543NTHSDP7AQWOZ3TYX5",
+                "client_id": "test-oauth-client-id.example.invalid",
+                "client_secret": "test-oauth-client-secret"
+            },
+            {"email": "bad", "refresh_token": "1//052cylIeec_AKCgYIARAAGAUSSQF-explicit-bad-email"}
+        ]);
+        let res = manager
+            .import_refresh_accounts_with_endpoints(&body, &token_url, &userinfo_url)
+            .await
+            .unwrap();
+        assert_eq!(res["imported"], 1);
+        assert_eq!(res["skipped"], 1);
+
+        let accounts = manager.read_accounts();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].email, "bare.resolved@gmail.com");
+        assert_eq!(
+            accounts[0].note.as_deref(),
+            Some("5UYKJI4GGVWM543NTHSDP7AQWOZ3TYX5")
+        );
+        assert_eq!(
+            accounts[0].token["token"]["refresh_token"],
+            "1//052cylIeec_AKCgYIARAAGAUSSQF-bare-valid-tok"
+        );
+    }
+
+    #[test]
+    fn scan_recent_workspace_import_files_detects_recent_agy_json_and_blocks_traversal() {
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let workspace_dir = temp_app_dir("recent-json-scan");
+        let _cleanup = TempDirGuard(workspace_dir.clone());
+
+        fs::write(
+            workspace_dir.join("antigravity_accounts_recent.json"),
+            serde_json::to_vec(&json!([
+                {"email": "recent@gmail.com", "refresh_token": "1//052cylIeec_AKCgYIARAAGAUSSQF-recent-tok"}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            workspace_dir.join("opencode.json"),
+            br#"{"provider": {"openai": {}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            workspace_dir.join(".hidden.json"),
+            serde_json::to_vec(&json!([
+                {"email": "hidden@gmail.com", "refresh_token": "1//052cylIeec_AKCgYIARAAGAUSSQF-hidden-tok"}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(workspace_dir.join("notes.txt"), b"not json").unwrap();
+
+        let scanned = scan_recent_workspace_import_files(&workspace_dir, &workspace_dir, 600);
+        assert_eq!(scanned["ok"], true);
+        assert_eq!(scanned["window_minutes"], 10);
+        let files = scanned["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["name"], "antigravity_accounts_recent.json");
+        assert_eq!(files[0]["account_count"], 1);
+        assert_eq!(files[0]["emails"], json!(["recent@gmail.com"]));
+
+        assert!(resolve_workspace_import_file(&workspace_dir, "../evil.json").is_err());
+        assert!(resolve_workspace_import_file(&workspace_dir, "sub/a.json").is_err());
+        assert!(resolve_workspace_import_file(&workspace_dir, ".hidden.json").is_err());
+        assert!(resolve_workspace_import_file(&workspace_dir, "notes.txt").is_err());
+        assert_eq!(
+            resolve_workspace_import_file(&workspace_dir, "antigravity_accounts_recent.json")
+                .unwrap(),
+            workspace_dir.join("antigravity_accounts_recent.json")
+        );
     }
 }

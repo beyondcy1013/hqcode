@@ -39,7 +39,7 @@
     <script defer src="/assets/abort-signal-compat.js?v=20260817a"></script>
     <script defer src="/assets/dialog-backdrop-guard.js?v=20260916c"></script>
     <script defer src="/assets/i18n.js?v=20261213-i18n-multilang"></script>
-    <script defer src="/assets/i18n-en.js?v=20261213-i18n-multilang"></script>
+    <script defer src="/assets/i18n-en.js?v=20261213-cancel-save-close"></script>
     <script defer src="/assets/vendor/xterm.js?v=20260923scroll1"></script>
     <script defer src="/assets/vendor/xterm-addon-fit.js?v=20260408d"></script>
     <script defer src="/assets/terminal-selection-geometry.js?v=20260509b"></script>
@@ -48,10 +48,10 @@
     <script defer src="/assets/terminal-touch-selection-policy.js?v=20261031-double-tap-selection"></script>
     <script defer src="/assets/terminal-resume-extract.js?v=20261115-qoder"></script>
     <script defer src="/assets/terminal-settings.js?v=20261213-sleep-computer"></script>
-    <script defer src="/assets/terminal-session-activity.js?v=20260918groupcolor7nobubblewhite"></script>
+    <script defer src="/assets/terminal-session-activity.js?v=20261213-peak-utc8"></script>
     <script defer src="/assets/terminal-session-storage.js?v=20260916groups3"></script>
     <script defer src="/assets/workspace-project-icons.js?v=20261204b-select-height-ratio"></script>
-    <script defer src="/assets/terminal-common.js?v=20261113-dialog-clipboard-fix"></script>
+    <script defer src="/assets/terminal-common.js?v=20261213-slash-no-replay"></script>
     <script defer src="/assets/message-basket.js?v=20261213-review-fixes-2"></script>
     <script defer src="/assets/specified-preset-actions.js?v=20261208-self-group-name-pair"></script>
     <script defer src="/assets/new-terminal.js?v=20260916groups3"></script>
@@ -76,7 +76,7 @@
     <script defer src="/assets/terminal-android-select-menu.js?v=20261115-android-menu-guard400"></script>
     <script defer src="/assets/terminal-server-switch.js?v=20261025-session-isolation"></script>
     <script defer src="/assets/terminal-server-probe.js?v=20261004-android-opt1"></script>
-    <script defer src="/assets/terminal-specified-task.js?v=20261213-agy-weekly-toast"></script>
+    <script defer src="/assets/terminal-specified-task.js?v=20261213-self-group-member-name"></script>
     <script defer src="/assets/terminal-future-tasks.js?v=20261115-agy-prompt-builtin"></script>
     <script defer src="/assets/terminal-multi-model-advisor.js?v=20261120-account-disabled"></script>
     <script defer src="/assets/terminal-multi-terminal-discussion.js?v=20260919group1"></script>
@@ -87,11 +87,11 @@
     <script defer src="/assets/terminal-navigation-layout.js?v=20261213-maintenance-settings-link"></script>
     <script defer src="/assets/terminal-session-render.js?v=20261123a"></script>
     <script defer src="/assets/terminal-auto-continue.js?v=20261126-compact-order"></script>
-    <script defer src="/assets/terminal-experience-save.js?v=20261123a"></script>
-    <script defer src="/assets/terminal-sessions.js?v=20261213-message-basket"></script>
+    <script defer src="/assets/terminal-experience-save.js?v=20261213-exp-countdown6s"></script>
+    <script defer src="/assets/terminal-sessions.js?v=20261213-exp-countdown6s"></script>
     <script defer src="/assets/terminal-preset-extraction.js?v=20260727a"></script>
     <script defer src="/assets/terminal-project-precompile.js?v=20261114-precompile2"></script>
-    <script defer src="/assets/terminal-mobile-keys.js?v=20261213-sleep-computer"></script>
+    <script defer src="/assets/terminal-mobile-keys.js?v=20261213-slash-no-replay-3"></script>
     <script defer src="/assets/terminal-designate-preset.js?v=20261207-group-review-layout"></script>
     <script defer src="/assets/terminal-permanent-preset-switch.js?v=20260801a"></script>
     <script defer src="/assets/terminal-in-place-preset-switch.js?v=20260905a"></script>
@@ -103,7 +103,7 @@
     <script defer src="/assets/terminal-quick-search.js?v=20261213-quick-search"></script>
     <script defer src="/assets/terminal-diagnostics.js?v=20261213-diagnostics"></script>
     <script defer src="/assets/terminal-work-agent.js?v=20260728a"></script>
-    <script defer src="/assets/app-unified-tasks.js?v=20261213-delivery-6state"></script>
+    <script defer src="/assets/app-unified-tasks.js?v=20261213-account-warmup-unified"></script>
     <script defer src="/assets/terminal-countdown-dialog.js?v=20261126-tdz-guard"></script>
   </head>
   <body class="app-shell terminal-body">
@@ -2695,6 +2695,7 @@
                   <option value="preset-test">预设 API 测试</option>
                   <option value="workflow">工作流</option>
                   <option value="codex-exec">Codex 无终端任务</option>
+                  <option value="account-warmup">账号定时预热</option>
                 </select>
               </label>
               <label class="field unified-terminal-task-field">
@@ -2918,6 +2919,68 @@
                 <label class="toggle-row">
                   <input id="unified-task-codex-enabled" type="checkbox" checked />
                   <span class="field-label">启用周期执行</span>
+                </label>
+              </div>
+              <label class="field hidden unified-account-warmup-field">
+                <span class="field-label">任务名称</span>
+                <input id="unified-task-warmup-name" class="text-input" type="text" placeholder="如：每天 05:00 预热 Codex OAuth" autocomplete="off" />
+              </label>
+              <label class="field hidden unified-account-warmup-field">
+                <span class="field-label">账号类型</span>
+                <select id="unified-task-warmup-kind" class="text-input">
+                  <option value="codex_oauth">Codex OAuth 账号（5h 窗口）</option>
+                  <option value="agy">AGY 账号（Antigravity）</option>
+                  <option value="api">API 预设（Codex）</option>
+                </select>
+              </label>
+              <label class="field hidden unified-account-warmup-field" id="unified-task-warmup-scope-field">
+                <span class="field-label">预热范围</span>
+                <select id="unified-task-warmup-scope" class="text-input">
+                  <option value="all">全部已启用账号</option>
+                  <option value="selected">指定账号</option>
+                </select>
+              </label>
+              <div class="field field-full hidden unified-account-warmup-field" id="unified-task-warmup-accounts-field">
+                <span class="field-label">目标账号 / 预设</span>
+                <div id="unified-task-warmup-accounts-box" class="weekday-checkbox-group" style="max-height: 150px; overflow-y: auto; flex-wrap: wrap;"></div>
+                <span class="meta-text compact-meta">05:00 预热后 10:00 重置 5h 窗口；周限为 0% 时先刷新额度，恢复则预热、仍为 0% 则跳过。</span>
+              </div>
+              <label class="field field-full hidden unified-account-warmup-field">
+                <span class="field-label">提示词</span>
+                <input id="unified-task-warmup-prompt" class="text-input" type="text" value="回复OK" placeholder="如：回复OK" autocomplete="off" />
+              </label>
+              <label class="field hidden unified-account-warmup-field">
+                <span class="field-label">调度周期</span>
+                <select id="unified-task-warmup-schedule-type" class="text-input">
+                  <option value="daily">每天</option>
+                  <option value="weekly">每周</option>
+                  <option value="interval">固定间隔</option>
+                </select>
+              </label>
+              <label class="field hidden unified-account-warmup-field" id="unified-task-warmup-time-field">
+                <span class="field-label">执行时间</span>
+                <input id="unified-task-warmup-time" class="text-input" type="time" value="05:00" />
+              </label>
+              <div class="field hidden unified-account-warmup-field" id="unified-task-warmup-weekday-field">
+                <span class="field-label">星期（可多选）</span>
+                <div class="weekday-checkbox-group" id="unified-task-warmup-weekdays">
+                  <label class="weekday-chip"><input type="checkbox" value="1" /><span>一</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="2" /><span>二</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="3" /><span>三</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="4" /><span>四</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="5" /><span>五</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="6" /><span>六</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="0" /><span>日</span></label>
+                </div>
+              </div>
+              <label class="field hidden unified-account-warmup-field" id="unified-task-warmup-interval-field">
+                <span class="field-label">间隔（分钟）</span>
+                <input id="unified-task-warmup-interval" class="text-input" type="number" min="1" step="1" value="60" placeholder="60 表示每小时" />
+              </label>
+              <div class="field field-full unified-task-send-enter-row hidden unified-account-warmup-field">
+                <label class="toggle-row">
+                  <input id="unified-task-warmup-enabled" type="checkbox" checked />
+                  <span class="field-label">启用周期预热</span>
                 </label>
               </div>
               <div class="toolbar unified-task-actions">

@@ -141,7 +141,9 @@ function requestJson(url, options) {
   return fetch(url, options).then(async (response) => {
     if (!response.ok) {
       const message = await response.text();
-      throw new Error(message || `请求失败: ${response.status}`);
+      const err = new Error(message || `请求失败: ${response.status}`);
+      err.status = response.status;
+      throw err;
     }
     return response.json();
   });

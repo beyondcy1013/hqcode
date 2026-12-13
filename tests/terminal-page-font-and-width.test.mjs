@@ -5,6 +5,7 @@ const css = readFileSync(new URL("../static/styles-base.css", import.meta.url), 
 const html = readFileSync(new URL("../static/terminal.html", import.meta.url), "utf8");
 const indexHtml = readFileSync(new URL("../static/index.html", import.meta.url), "utf8");
 const settings = readFileSync(new URL("../static/terminal-settings.js", import.meta.url), "utf8");
+const themeInit = readFileSync(new URL("../static/theme-init.js", import.meta.url), "utf8");
 
 assert.match(css, /-webkit-text-size-adjust:\s*100%/);
 assert.match(css, /text-size-adjust:\s*100%/);
@@ -15,8 +16,9 @@ assert.match(css, /--font-size-tier-4:\s*1\.06rem/);
 assert.match(settings, /const DEFAULT_FONT_SIZE_TIER_4 = 1\.06;/);
 assert.match(settings, /const FONT_SIZE_TIERS_STORAGE_KEY = "webclx:font-size-tiers";/);
 assert.match(settings, /function readStoredFontSizeTiers\(/);
-assert.match(html, /localStorage\.getItem\("webclx:font-size-tiers"\)/);
-assert.match(indexHtml, /localStorage\.getItem\("webclx:font-size-tiers"\)/);
+assert.match(themeInit, /localStorage\.getItem\("webclx:font-size-tiers"\)/);
+assert.match(html, /<head>[\s\S]*?<script\s+src="\/assets\/theme-init\.js\?v=[a-zA-Z0-9._-]+"><\/script>[\s\S]*?<\/head>/);
+assert.match(indexHtml, /<head>[\s\S]*?<script\s+src="\/assets\/theme-init\.js\?v=[a-zA-Z0-9._-]+"><\/script>[\s\S]*?<\/head>/);
 assert.doesNotMatch(html, /styles-base\.css\?v=20260904a/);
 assert.match(html, /styles-base\.css\?v=/);
 assert.match(html, /terminal-settings\.js\?v=/);

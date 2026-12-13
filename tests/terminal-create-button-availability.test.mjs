@@ -57,8 +57,13 @@ assert.match(
 
 assert.match(
   deleteSessionBody,
-  /createSessionButton\.disabled\s*=\s*true[\s\S]*createSessionButton\.disabled\s*=\s*false/,
-  "deleting a terminal should still disable the new button while the delete request is in flight",
+  /deleteSession\.pendingSessionIds[\s\S]*pending\.has\(session\.id\)/,
+  "deleting a terminal should isolate in-flight tracking per session without locking the new-terminal button globally",
+);
+assert.doesNotMatch(
+  deleteSessionBody,
+  /createSessionButton\.disabled\s*=\s*true/,
+  "deleting one terminal must not globally disable the new-terminal button",
 );
 
 assert.notEqual(createButtonHandlerStart, -1, "terminal page should bind the new-terminal button");

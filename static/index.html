@@ -29,9 +29,9 @@
     <script defer src="/assets/abort-signal-compat.js?v=20260817a"></script>
     <script defer src="/assets/dialog-backdrop-guard.js?v=20260916c"></script>
     <script defer src="/assets/i18n.js?v=20261213-i18n-multilang"></script>
-    <script defer src="/assets/i18n-en.js?v=20261213-i18n-multilang"></script>
+    <script defer src="/assets/i18n-en.js?v=20261213-cancel-save-close"></script>
     <script defer src="/assets/terminal-settings.js?v=20261213-sleep-computer"></script>
-    <script defer src="/assets/terminal-session-activity.js?v=20260918groupcolor7nobubblewhite"></script>
+    <script defer src="/assets/terminal-session-activity.js?v=20261213-peak-utc8"></script>
     <script defer src="/assets/terminal-session-render.js?v=20261123a"></script>
     <script defer src="/assets/terminal-session-storage.js?v=20260916groups3"></script>
     <script defer src="/assets/terminal-android-select-menu.js?v=20261115-android-menu-guard400"></script>
@@ -39,7 +39,7 @@
     <script defer src="/assets/specified-preset-actions.js?v=20261208-self-group-name-pair"></script>
     <script defer src="/assets/new-terminal.js?v=20260916groups3"></script>
     <script defer src="/assets/terminal-resume-ready.js?v=20261115-cdx-ready"></script>
-    <script defer src="/assets/terminal-specified-task.js?v=20261213-agy-weekly-toast"></script>
+    <script defer src="/assets/terminal-specified-task.js?v=20261213-self-group-member-name"></script>
     <script defer src="/assets/terminal-designate-preset.js?v=20261207-group-review-layout"></script>
     <script defer src="/assets/app-frp-manager.js?v=20260619a"></script>
     <script defer src="/assets/app-proxy-manager.js?v=20260713c"></script>
@@ -51,7 +51,7 @@
     <script defer src="/assets/app-llm-account-editor-dialog.js?v=20260924-llm-editor-dialog"></script>
     <script defer src="/assets/app-codebuddy-manager.js?v=20261203-relogin-ui-sync"></script>
     <script defer src="/assets/app-devin-manager.js?v=20261123b"></script>
-    <script defer src="/assets/app-agy-manager.js?v=20261213-agy-weekly-toast"></script>
+    <script defer src="/assets/app-agy-manager.js?v=20261213-agy-recent-json-prompt"></script>
     <script defer src="/assets/app-api-manager.js?v=20260926-account-save-refresh"></script>
     <script defer src="/assets/app-sub2api-manager.js?v=20261209-weekly-exhausted-5h"></script>
     <script defer src="/assets/app-claude-manager.js?v=20260924-claude-editor"></script>
@@ -80,11 +80,11 @@
     <script defer src="/assets/app-frp-proxy-ops.js?v=20260707a"></script>
     <script defer src="/assets/app-feature-managers-init.js?v=20261017a"></script>
     <script defer src="/assets/app-auto-continue-tasks.js?v=20260707a"></script>
-    <script defer src="/assets/app-unified-tasks.js?v=20261213-delivery-6state"></script>
+    <script defer src="/assets/app-unified-tasks.js?v=20261213-account-warmup-unified"></script>
     <script defer src="/assets/app-workspace-browser.js?v=20260815a"></script>
     <script defer src="/assets/app-designate-preset.js?v=20260916a"></script>
-    <script defer src="/assets/terminal-experience-save.js?v=20261123a"></script>
-    <script defer src="/assets/app-session-actions.js?v=20261207-close-race-fix"></script>
+    <script defer src="/assets/terminal-experience-save.js?v=20261213-exp-countdown6s"></script>
+    <script defer src="/assets/app-session-actions.js?v=20261213-exp-countdown6s"></script>
     <script defer src="/assets/app-settings-categories.js?v=20260727b"></script>
     <script defer src="/assets/app-navigation-tabs.js?v=20260926-account-tab-urls"></script>
     <script defer src="/assets/app-core-event-bindings.js?v=20261123a"></script>
@@ -672,6 +672,7 @@
           <div id="native-login-backup" class="subtab-options-bar" aria-label="本机登录备份">
             <div class="subtab-options-actions">
               <button id="account-refresh-all-quotas" class="button primary" type="button" data-account-kinds="oauth api devin">刷新全部额度</button>
+              <button id="account-warmup-schedule-btn" class="button secondary" type="button" data-account-kinds="oauth api agy" title="统一配置 Codex OAuth / AGY / API 预设的每日 05:00 定时预热">定时预热</button>
               <button id="codebuddy-refresh-credits" class="button secondary" type="button" data-account-kinds="codebuddy" hidden>刷新全部积分</button>
               <button id="agy-quota-all" class="button secondary" type="button" data-account-kinds="agy" hidden>刷新全部额度</button>
               <button id="agy-quota-paid" class="button secondary agy-quick-quota" type="button" data-account-kinds="agy" hidden title="只刷新套餐为付费 Pro 的账号，比刷新全部额度更快">快速刷新付费 Pro</button>
@@ -2402,6 +2403,7 @@
                   <option value="preset-test">预设 API 测试</option>
                   <option value="workflow">工作流</option>
                   <option value="codex-exec">Codex 无终端任务</option>
+                  <option value="account-warmup">账号定时预热</option>
                 </select>
               </label>
               <label class="field unified-terminal-task-field">
@@ -2638,6 +2640,68 @@
                 <label class="toggle-row">
                   <input id="unified-task-codex-enabled" type="checkbox" checked />
                   <span class="field-label">启用周期执行</span>
+                </label>
+              </div>
+              <label class="field hidden unified-account-warmup-field">
+                <span class="field-label">任务名称</span>
+                <input id="unified-task-warmup-name" class="text-input" type="text" placeholder="如：每天 05:00 预热 Codex OAuth" autocomplete="off" />
+              </label>
+              <label class="field hidden unified-account-warmup-field">
+                <span class="field-label">账号类型</span>
+                <select id="unified-task-warmup-kind" class="text-input">
+                  <option value="codex_oauth">Codex OAuth 账号（5h 窗口）</option>
+                  <option value="agy">AGY 账号（Antigravity）</option>
+                  <option value="api">API 预设（Codex）</option>
+                </select>
+              </label>
+              <label class="field hidden unified-account-warmup-field" id="unified-task-warmup-scope-field">
+                <span class="field-label">预热范围</span>
+                <select id="unified-task-warmup-scope" class="text-input">
+                  <option value="all">全部已启用账号</option>
+                  <option value="selected">指定账号</option>
+                </select>
+              </label>
+              <div class="field field-full hidden unified-account-warmup-field" id="unified-task-warmup-accounts-field">
+                <span class="field-label">目标账号 / 预设</span>
+                <div id="unified-task-warmup-accounts-box" class="weekday-checkbox-group" style="max-height: 150px; overflow-y: auto; flex-wrap: wrap;"></div>
+                <span class="meta-text compact-meta">05:00 预热后 10:00 重置 5h 窗口；周限为 0% 时先刷新额度，恢复则预热、仍为 0% 则跳过。</span>
+              </div>
+              <label class="field field-full hidden unified-account-warmup-field">
+                <span class="field-label">提示词</span>
+                <input id="unified-task-warmup-prompt" class="text-input" type="text" value="回复OK" placeholder="如：回复OK" autocomplete="off" />
+              </label>
+              <label class="field hidden unified-account-warmup-field">
+                <span class="field-label">调度周期</span>
+                <select id="unified-task-warmup-schedule-type" class="text-input">
+                  <option value="daily">每天</option>
+                  <option value="weekly">每周</option>
+                  <option value="interval">固定间隔</option>
+                </select>
+              </label>
+              <label class="field hidden unified-account-warmup-field" id="unified-task-warmup-time-field">
+                <span class="field-label">执行时间</span>
+                <input id="unified-task-warmup-time" class="text-input" type="time" value="05:00" />
+              </label>
+              <div class="field hidden unified-account-warmup-field" id="unified-task-warmup-weekday-field">
+                <span class="field-label">星期（可多选）</span>
+                <div class="weekday-checkbox-group" id="unified-task-warmup-weekdays">
+                  <label class="weekday-chip"><input type="checkbox" value="1" /><span>一</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="2" /><span>二</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="3" /><span>三</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="4" /><span>四</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="5" /><span>五</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="6" /><span>六</span></label>
+                  <label class="weekday-chip"><input type="checkbox" value="0" /><span>日</span></label>
+                </div>
+              </div>
+              <label class="field hidden unified-account-warmup-field" id="unified-task-warmup-interval-field">
+                <span class="field-label">间隔（分钟）</span>
+                <input id="unified-task-warmup-interval" class="text-input" type="number" min="1" step="1" value="60" placeholder="60 表示每小时" />
+              </label>
+              <div class="field field-full unified-task-send-enter-row hidden unified-account-warmup-field">
+                <label class="toggle-row">
+                  <input id="unified-task-warmup-enabled" type="checkbox" checked />
+                  <span class="field-label">启用周期预热</span>
                 </label>
               </div>
               <div class="toolbar unified-task-actions">
@@ -5165,13 +5229,14 @@
               <h2 id="agy-import-title">导入 refresh token</h2>
             </div>
           </div>
-          <p class="field-help">支持 Antigravity Manager 导出的 JSON 文件、粘贴文本或剪贴板。每项需要 email 和 refresh_token，相同邮箱会更新已有账号。导出 JSON 和导出到剪贴板使用同一数组。</p>
+          <p class="field-help">支持 JSON、email----密码----2FA----1//...（2FA 自动写入备注）、管道符混合投递文本或裸 1//... refresh_token（无邮箱将自动通过 OAuth 解析邮箱）。相同邮箱会更新已有账号。</p>
           <div class="toolbar auth-actions">
             <button id="agy-import-file-button" class="button secondary" type="button">选择文件</button>
             <input id="agy-import-file" class="sr-only" type="file" accept="application/json,.json,.txt,text/plain" aria-label="选择 AGY 账号 JSON 文件" />
             <button id="agy-import-clipboard" class="button secondary" type="button">从剪贴板读取</button>
           </div>
-          <textarea id="agy-import-text" class="dialog-textarea mono-text" spellcheck="false" placeholder='[{"email":"name@gmail.com","refresh_token":"1//..."}]'></textarea>
+          <div id="agy-import-recent-files" class="inline-status" data-tone="info" hidden></div>
+          <textarea id="agy-import-text" class="dialog-textarea mono-text" spellcheck="false" placeholder='[{"email":"name@gmail.com","refresh_token":"1//..."}] 或 email----密码----2FA----1//... 或 1//...'></textarea>
           <div id="agy-import-dialog-status" class="inline-status" data-tone="muted" hidden></div>
           <div class="toolbar dialog-actions">
             <button id="agy-import-cancel" class="button secondary" type="button">取消</button>

@@ -36,6 +36,7 @@ function createSandbox({ sessions, requestJson, withTimers = false }) {
     state,
     window: windowObj,
     TERMINAL_CLOSE_GRACE_MS: 5000,
+    TERMINAL_EXPERIENCE_SAVE_GRACE_MS: 6000,
     hasSessionsSessionControls: false,
     refreshSessionsButton: { disabled: false },
     createSessionButton: { disabled: false },
@@ -252,4 +253,45 @@ test("home timed-out /hide confirmed by background refresh still completes POST 
     calls.some(([method, url]) => method === "POST" && url === "/api/terminal/sessions/home-timeout/close"),
     `expected POST /close after timed-out hide reconciled, got: ${JSON.stringify(calls)}`,
   );
+});
+
+test("home saveExperienceAndCloseSession waits grace period and honours cancellation before scheduling", async () => {
+  const scheduled = [];
+  const env = createSandbox({
+    sessions: [
+      { id: "home-save-cancel", name: "home_save_cancel", path: "workspace-a", idle: false, hidden: false },
+      { id: "home-save-run", name: "home_save_run", path: "workspace-a", idle: false, hidden: false },
+    ],
+    withTimers: true,
+    requestJson: async (url, options = {}) => {
+      if (options.method === "PUT" && url.endsWith("/hide")) {
+        const id = decodeURIComponent(url.split("/").at(-2));
+        return { id, name: id, path: "workspace-a", hidden: true, idle: false };
+      }
+      return { sessions: [], entries: [] };
+    },
+  });
+  env.context.scheduleTerminalExperienceSave = async (session) => {
+    scheduled.push(session.id);
+    return { ok: true };
+  };
+
+  // Cancelled during grace period: must not schedule
+  const cancelled = env.context.saveExperienceAndCloseSession(env.state.sessions[0]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal([...env.pendingTimers.values()][0]?.delay, 6000);
+  assert.equal(scheduled.length, 0);
+  assert.ok(env.context.cancelHomePendingDelayedClose("home-save-cancel"));
+  await env.flushAllTimers();
+  await cancelled;
+  assert.deepEqual(scheduled, []);
+
+  // Not cancelled: schedules only after grace timer expires
+  const completed = env.context.saveExperienceAndCloseSession(env.state.sessions[0]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal([...env.pendingTimers.values()][0]?.delay, 6000);
+  assert.deepEqual(scheduled, [], "must wait for grace period before scheduling");
+  await env.flushAllTimers();
+  await completed;
+  assert.deepEqual(scheduled, ["home-save-run"]);
 });

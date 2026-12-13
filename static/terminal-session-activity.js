@@ -7,6 +7,7 @@
   root.WebClxTerminalSessionActivity = factory();
 })(typeof globalThis !== "undefined" ? globalThis : this, function createTerminalSessionActivity() {
 const TERMINAL_RECENT_OUTPUT_ACTIVE_MS = 15000;
+const BEIJING_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
 const TERMINAL_MODEL_PEAK_WINDOWS = Object.freeze({
   glm: "14:00-18:00",
   deepseek_weekday: ["09:00-12:00", "14:00-18:00"],
@@ -482,10 +483,19 @@ const TERMINAL_MODEL_PEAK_WINDOWS = Object.freeze({
     return "";
   }
 
+  function beijingClockParts(date = new Date()) {
+    const shifted = new Date(date.getTime() + BEIJING_UTC_OFFSET_MS);
+    return {
+      weekday: shifted.getUTCDay(),
+      minutes: shifted.getUTCHours() * 60 + shifted.getUTCMinutes(),
+    };
+  }
+
   function terminalSessionInModelPeakWindow(session, date = new Date()) {
     const family = terminalModelPeakFamily(session);
     if (!family) return false;
-    const minutes = date.getHours() * 60 + date.getMinutes();
+    const { weekday, minutes } = beijingClockParts(date);
+    if (weekday === 0 || weekday === 6) return false;
     const inWindow = ([start, end]) => {
       const [sh, sm] = String(start).split(":").map(Number);
       const [eh, em] = String(end).split(":").map(Number);
@@ -496,8 +506,6 @@ const TERMINAL_MODEL_PEAK_WINDOWS = Object.freeze({
     if (family === "glm") {
       return inWindow(TERMINAL_MODEL_PEAK_WINDOWS.glm.split("-"));
     }
-    const weekday = date.getDay();
-    if (weekday === 0 || weekday === 6) return false;
     return TERMINAL_MODEL_PEAK_WINDOWS.deepseek_weekday.some((window) => {
       return inWindow(window.split("-"));
     });

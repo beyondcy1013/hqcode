@@ -39,8 +39,9 @@ assert.deepEqual(
     ["existing", "现有利器", ["send_command"]],
     ["fork_session", "fork", ["fork_session"]],
     ["proxy_settings_workflow", "代理设置", ["codex_launch"]],
+    ["activate_agy_timers_workflow", "激活agy计时", ["activate_agy_timers"]],
   ],
-  "saved tool entries should be preserved and receive built-in proxy and fork workflows",
+  "saved tool entries should be preserved and receive built-in proxy, fork, and timer workflows",
 );
 assert.equal(
   settings.ensureBuiltInTerminalToolEntries(entriesWithBuiltins)

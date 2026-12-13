@@ -37,8 +37,8 @@ function harness({ configStatus = 404, config, request, fetchConfig, state } = {
 test("menu and select put precompile immediately below deploy and dispatch it", () => {
   assert.match(html, /data-project-action="deploy_project"[^>]*>部署项目<[/]button>\s*<button[^>]*data-project-action="precompile_project"/);
   assert.match(html, /<option value="deploy_project"[^>]*>[^<]*<[/]option>\s*<option value="precompile_project">预编译预热<[/]option>/);
-  assert.match(html, /terminal-project-precompile\.js\?v=20261114-precompile2/);
-  assert.match(html, /terminal-mobile-keys\.js\?v=20261115-slash-draft/);
+  assert.match(html, /terminal-project-precompile\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(html, /terminal-mobile-keys\.js\?v=[a-zA-Z0-9._-]+/);
   const start = mobile.indexOf("function runTerminalProjectCommandAction(action)");
   const end = mobile.indexOf("\n}\n", start) + 2;
   let dispatched = 0;

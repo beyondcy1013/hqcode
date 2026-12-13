@@ -147,10 +147,10 @@ test("accepting schedules one short delayed agent message and failure still hide
   assert.equal(body.send_enter, true);
   assert.equal(body.repeat_interval_millis, 0);
   assert.match(body.text, /\.agents\/skills\/<项目名>-ops\/SKILL\.md/);
-  assert.match(body.text, /运维技能名为：项目名-ops/);
-  assert.match(body.text, /提供关键字供反查追溯/);
-  assert.match(body.text, /只需指路/);
-  assert.match(body.text, /保持追加到运维技能或主文档的简洁性/);
+  assert.match(body.text, /可复用的运维\/部署\/环境约束/);
+  assert.match(body.text, /一次性功能改动、常规排查流水账不落盘/);
+  assert.match(body.text, /只记关键字与反查指路/);
+  assert.match(body.text, /直接覆盖更新/);
   assert.match(body.text, /skill-bidirectional-sync/);
   assert.match(body.text, /webclx terminal close "s3"/);
   assert.match(body.text, /\/api\/terminal\/sessions\/s3\/close/);
@@ -226,9 +226,9 @@ test("save-only prompt preserves persistence requirements and excludes self-clos
   const { sandbox } = createSandbox();
   const closing = sandbox.terminalExperienceSavePrompt({ id: "target" });
   const saving = sandbox.terminalExperienceSavePrompt({ id: "target" }, { closeAfterSave: false });
-  assert.equal(saving.split("完成后请汇报")[0], closing.split("确认完成后")[0]);
-  assert.match(saving, /不要关闭或退出本终端/);
-  assert.doesNotMatch(saving, /webclx terminal close|curl|自毁|\/close/);
+  assert.equal(saving.split("完成后汇报结果")[0], closing.split("完成后立即关闭")[0]);
+  assert.match(saving, /保持本终端打开，不要关闭/);
+  assert.doesNotMatch(saving, /webclx terminal close|curl|\/close/);
 });
 
 test("save-only action freezes its target, suppresses duplicate clicks and preserves terminal state", async () => {
@@ -267,4 +267,22 @@ test("save-only action freezes its target, suppresses duplicate clicks and prese
   assert.equal(button.disabled, false);
   assert.equal(statuses.at(-1), "offline");
   assert.equal(closedMenu, 1);
+});
+
+test("grace constant is 6s, custom delay clamps to >=1s, and cancel helper deletes scheduled task", async () => {
+  const { sandbox } = createSandbox();
+  assert.equal(vm.runInContext("TERMINAL_EXPERIENCE_SAVE_GRACE_MS", sandbox), 6000);
+
+  await sandbox.scheduleTerminalExperienceSave({ id: "s-1s" }, { delayMs: 1000 });
+  const req1 = JSON.parse(testState.requests.at(-1).options.body);
+  assert.equal(req1.due_at, 1000);
+
+  await sandbox.scheduleTerminalExperienceSave({ id: "s-0s" }, { delayMs: 0 });
+  const req0 = JSON.parse(testState.requests.at(-1).options.body);
+  assert.equal(req0.due_at, 1000);
+
+  const cancelled = await sandbox.cancelScheduledTerminalExperienceSave("task-9");
+  assert.equal(cancelled, true);
+  assert.equal(testState.requests.at(-1).url, "/api/terminal/scheduled-inputs/task-9");
+  assert.equal(testState.requests.at(-1).options.method, "DELETE");
 });

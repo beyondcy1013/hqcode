@@ -377,7 +377,12 @@ function syncCancelTerminalCloseButton() {
   button.hidden = !target;
   button.dataset.sessionId = target?.[0] || "";
   const session = target && state.sessions.find((item) => item.id === target[0]);
-  button.title = session ? `取消关闭 ${session.name}（Ctrl+Alt+Z）` : "取消关闭";
+  const sessionName = session?.name || target?.[1]?.sessionName || "";
+  button.title = sessionName ? `取消关闭 ${sessionName}（Ctrl+Alt+Z）` : "取消关闭";
+  const remainingSeconds = Number(target?.[1]?.remainingSeconds) || 0;
+  button.textContent = target?.[1]?.withExperienceSave && remainingSeconds > 0
+    ? `取消关闭 (${remainingSeconds}s)`
+    : "取消关闭";
 }
 
 async function cancelTerminalCloseFromButton(sessionId) {
@@ -406,6 +411,15 @@ function cancelPendingDelayedClose(sessionId) {
   }
   if (entry.timerId !== null && typeof window !== "undefined" && typeof window.clearTimeout === "function") {
     window.clearTimeout(entry.timerId);
+  }
+  if (entry.countdownTimerId !== null && typeof window !== "undefined" && typeof window.clearInterval === "function") {
+    window.clearInterval(entry.countdownTimerId);
+    entry.countdownTimerId = null;
+  }
+  entry.remainingSeconds = 0;
+  if (entry.scheduledTaskId && typeof cancelScheduledTerminalExperienceSave === "function") {
+    void cancelScheduledTerminalExperienceSave(entry.scheduledTaskId);
+    entry.scheduledTaskId = "";
   }
   entry.cancelled = true;
   if (pendingDelayedCloseEntryMatches(targetId, entry)) {
@@ -2617,9 +2631,15 @@ async function deleteSession(session) {
   renderSessions();
   const optimisticReplacementSessionId = leaveHiddenSession({ forgetPreference: false }) || "";
 
+  const preScheduledExperience = Boolean(withExperienceSave && confirmation?.experienceResult);
   const delayedEntry = {
-    cancellable: !withExperienceSave,
+    cancellable: !preScheduledExperience,
+    withExperienceSave,
+    sessionName: session.name || "",
     timerId: null,
+    countdownTimerId: null,
+    remainingSeconds: 0,
+    scheduledTaskId: "",
     hidePromise: null,
     cancelWait: null,
     cancelled: false,
@@ -2655,6 +2675,11 @@ async function deleteSession(session) {
   }
 
   function clearDelayedEntry() {
+    if (delayedEntry.countdownTimerId !== null && typeof window !== "undefined" && typeof window.clearInterval === "function") {
+      window.clearInterval(delayedEntry.countdownTimerId);
+      delayedEntry.countdownTimerId = null;
+    }
+    delayedEntry.remainingSeconds = 0;
     if (pendingDelayedCloseEntryMatches(session.id, delayedEntry)) {
       pendingDelayedCloseTimers.delete(session.id);
       syncCancelTerminalCloseButton();
@@ -2693,132 +2718,62 @@ async function deleteSession(session) {
     return true;
   }
 
-  if (withExperienceSave) {
-    // 选“落盘并结束”：后台落盘，转入隐藏专区，完成后自行关闭
-    updateSessionStatus(`正在转入隐藏并提交落盘：${session.name}（后台保存中）…`, "info");
+  // 选“结束”或“落盘并结束”：先转入隐藏专区并切走当前连接，等待数秒缓冲期（可点“取消关闭”或按 Ctrl+Alt+Z 撤回），再关闭终端或提交经验落盘任务。
+  updateSessionStatus(
+    withExperienceSave
+      ? `正在转入隐藏并准备落盘：${session.name}（后台保存中）…`
+      : `正在转入隐藏专区：${session.name}（后台保存中）…`,
+    "info",
+  );
+  const resumeSnapshot = captureSessionResumeSnapshotBeforeClose(session);
 
-    try {
-      if (typeof scheduleTerminalExperienceSave === "function") {
-        scheduleTerminalExperienceSave(session).catch((err) => {
-          console.warn("经验落盘指令排程未确认:", err);
-        });
-      }
-
-      const hidden = await delayedEntry.hidePromise;
-      if (!applyHiddenSuccess(hidden)) {
-        return;
-      }
-
-      if (typeof recordTerminalWorkspaceHistory === "function") {
-        const closedWorkspacePath = hidden.display_path || session.display_path || sessionPath(hidden) || sessionPath(session);
-        const closedTimestamp = Math.max(
-          Number(hidden.last_opened_at) || 0,
-          Number(hidden.created_at) || 0,
-          Number(session.last_opened_at) || 0,
-          Number(session.created_at) || 0,
-        );
-        if (closedWorkspacePath && closedTimestamp > 0) {
-          void recordTerminalWorkspaceHistory(closedWorkspacePath, closedTimestamp);
-        }
-      }
-
-      state.pendingCreatedSessionIds.delete(session.id);
-      if (typeof recordClosedTerminalLifecycle === "function") {
-        recordClosedTerminalLifecycle({
-          id: hidden.id || session.id,
-          name: hidden.name || session.name,
-          path: sessionPath(hidden) || sessionPath(session),
-          displayPath: hidden.display_path || session.display_path || "",
-          resumeId: session.agent_session_id || "",
-          openedAt: session.created_at || 0,
-          state: "closed",
-        });
-      }
-      updateSessionHiddenState(hidden.id || session.id, true);
-      announceSessionMutation("idle", hidden);
-      forgetSessionPreference(sessionPath(session) || state.currentPath, session.id);
-      clearDelayedEntry();
-      updateSessionStatus(`已提交经验落盘任务，${hidden.name || session.name} 已转入隐藏专区，完成后将自行关闭。`, "ok");
-      if (confirmation) {
-        reportTerminalExperienceSaveOutcome(confirmation, updateSessionStatus);
-      }
-    } catch (error) {
-      if (delayedEntry.hideTimedOut) {
-        const entry = pendingTerminalLifecycleMutation(session.id, "hidden");
-        if (entry) {
-          entry.timedOut = true;
-          entry.authoritativeMismatch = false;
-        }
-        delayedEntry.reconcileOnly = true;
-        updateSessionStatus("隐藏请求仍在后台处理，活动列表已先更新。", "info");
-        scheduleTerminalLifecycleRefresh(state.activeSessionId, {
-          mutation: lifecycleMutation,
-          sessionId: session.id,
-          onConfirmed: () => {
-            clearDelayedEntry();
-            clearPendingOperation();
-          },
-          onFailure: () => {
-            rollbackHiddenMutation(new Error("隐藏请求未生效"));
-            renderSessions();
-            clearDelayedEntry();
-            clearPendingOperation();
-          },
-          onExhausted: () => {
-            clearDelayedEntry();
-            clearPendingOperation();
-          },
-        });
-      } else {
-        rollbackHiddenMutation(error);
-      }
-    } finally {
-      if (!delayedEntry.reconcileOnly) {
-        clearDelayedEntry();
-        clearPendingOperation();
+  async function continueDelayedClose(hidden) {
+    if (typeof recordTerminalWorkspaceHistory === "function") {
+      const closedWorkspacePath = hidden?.display_path || session.display_path || sessionPath(hidden) || sessionPath(session);
+      const closedTimestamp = Math.max(
+        Number(hidden?.last_opened_at) || 0,
+        Number(hidden?.created_at) || 0,
+        Number(session.last_opened_at) || 0,
+        Number(session.created_at) || 0,
+      );
+      if (closedWorkspacePath && closedTimestamp > 0) {
+        void recordTerminalWorkspaceHistory(closedWorkspacePath, closedTimestamp);
       }
     }
-  } else {
-    // 选“结束”：先转入隐藏专区并切走当前连接，等待数秒缓冲期（可按 Ctrl+Alt+Z 撤回），再关闭终端。
-    updateSessionStatus(`正在转入隐藏专区：${session.name}（后台保存中）…`, "info");
-    const resumeSnapshot = captureSessionResumeSnapshotBeforeClose(session);
+    state.pendingCreatedSessionIds.delete(session.id);
+    updateSessionHiddenState(hidden?.id || session.id, true);
+    if (typeof rememberRecentlyClosedTerminal === "function") {
+      rememberRecentlyClosedTerminal({
+        id: hidden?.id || session.id,
+        name: hidden?.name || session.name,
+        path: sessionPath(hidden) || sessionPath(session),
+        displayPath: hidden?.display_path || session.display_path || "",
+        resumeId: resumeSnapshot.resumeId || session.agent_session_id || "",
+        command: resumeSnapshot.command,
+        openedAt: session.created_at || 0,
+        state: "closing",
+      });
+    }
+    announceSessionMutation("idle", hidden || session);
+    forgetSessionPreference(sessionPath(session) || state.currentPath, session.id);
 
-    async function continueDelayedClose(hidden) {
-      if (typeof recordTerminalWorkspaceHistory === "function") {
-        const closedWorkspacePath = hidden?.display_path || session.display_path || sessionPath(hidden) || sessionPath(session);
-        const closedTimestamp = Math.max(
-          Number(hidden?.last_opened_at) || 0,
-          Number(hidden?.created_at) || 0,
-          Number(session.last_opened_at) || 0,
-          Number(session.created_at) || 0,
-        );
-        if (closedWorkspacePath && closedTimestamp > 0) {
-          void recordTerminalWorkspaceHistory(closedWorkspacePath, closedTimestamp);
-        }
-      }
-      state.pendingCreatedSessionIds.delete(session.id);
-      updateSessionHiddenState(hidden?.id || session.id, true);
-      if (typeof rememberRecentlyClosedTerminal === "function") {
-        rememberRecentlyClosedTerminal({
-          id: hidden?.id || session.id,
-          name: hidden?.name || session.name,
-          path: sessionPath(hidden) || sessionPath(session),
-          displayPath: hidden?.display_path || session.display_path || "",
-          resumeId: resumeSnapshot.resumeId,
-          command: resumeSnapshot.command,
-          openedAt: session.created_at || 0,
-          state: "closing",
-        });
-      }
-      announceSessionMutation("idle", hidden || session);
-      forgetSessionPreference(sessionPath(session) || state.currentPath, session.id);
-
-      const graceMs = typeof TERMINAL_CLOSE_GRACE_MS === "number" ? TERMINAL_CLOSE_GRACE_MS : 5000;
+    if (!preScheduledExperience) {
+      const graceMs = withExperienceSave
+        ? (typeof TERMINAL_EXPERIENCE_SAVE_GRACE_MS === "number" ? TERMINAL_EXPERIENCE_SAVE_GRACE_MS : 6000)
+        : (typeof TERMINAL_CLOSE_GRACE_MS === "number" ? TERMINAL_CLOSE_GRACE_MS : 5000);
       const graceSeconds = Math.max(1, Math.round(graceMs / 1000));
-      updateSessionStatus(
-        `${hidden?.name || session.name} 已放入隐藏专区，${graceSeconds} 秒后关闭（按 Ctrl+Alt+Z 撤回）…`,
-        "info",
-      );
+      delayedEntry.remainingSeconds = withExperienceSave ? graceSeconds : 0;
+      syncCancelTerminalCloseButton();
+      const sessionLabel = hidden?.name || session.name;
+      const renderGraceStatus = (seconds) => {
+        updateSessionStatus(
+          withExperienceSave
+            ? `${sessionLabel} 已放入隐藏专区，${seconds} 秒后落盘并关闭（按 Ctrl+Alt+Z 撤回）…`
+            : `${sessionLabel} 已放入隐藏专区，${seconds} 秒后关闭（按 Ctrl+Alt+Z 撤回）…`,
+          "info",
+        );
+      };
+      renderGraceStatus(graceSeconds);
 
       if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
         await new Promise((resolve) => {
@@ -2826,6 +2781,20 @@ async function deleteSession(session) {
             delayedEntry.cancelled = true;
             resolve();
           };
+          if (withExperienceSave && typeof window.setInterval === "function") {
+            const deadline = Date.now() + graceMs;
+            delayedEntry.countdownTimerId = window.setInterval(() => {
+              if (delayedEntry.cancelled) {
+                return;
+              }
+              const nextSeconds = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+              if (nextSeconds !== delayedEntry.remainingSeconds) {
+                delayedEntry.remainingSeconds = nextSeconds;
+                syncCancelTerminalCloseButton();
+                renderGraceStatus(nextSeconds);
+              }
+            }, 250);
+          }
           delayedEntry.timerId = window.setTimeout(() => {
             clearDelayedEntry();
             resolve();
@@ -2834,118 +2803,211 @@ async function deleteSession(session) {
       } else {
         clearDelayedEntry();
       }
+    } else {
+      clearDelayedEntry();
+    }
 
-      const latestLocalSession = state.sessions.find((item) => item.id === session.id);
-      if (
-        delayedEntry.cancelled ||
-        (latestLocalSession ? !latestLocalSession.hidden : state.showAllWorkspaceSessions)
-      ) {
-        return;
+    const latestLocalSession = state.sessions.find((item) => item.id === session.id);
+    if (
+      delayedEntry.cancelled ||
+      (latestLocalSession ? !latestLocalSession.hidden : state.showAllWorkspaceSessions)
+    ) {
+      return;
+    }
+
+    if (withExperienceSave) {
+      const savedName = hidden?.name || session.name;
+      if (typeof scheduleTerminalExperienceSave === "function" && !preScheduledExperience) {
+        updateSessionStatus(`正在提交经验落盘任务：${savedName}…`, "info");
+        try {
+          const scheduleResponse = await scheduleTerminalExperienceSave(session, { delayMs: 1000 });
+          const scheduledTaskId = String(scheduleResponse?.task?.id || scheduleResponse?.id || "").trim();
+          const latestAfterSchedule = state.sessions.find((item) => item.id === session.id);
+          if (delayedEntry.cancelled || (latestAfterSchedule && !latestAfterSchedule.hidden)) {
+            if (scheduledTaskId && typeof cancelScheduledTerminalExperienceSave === "function") {
+              void cancelScheduledTerminalExperienceSave(scheduledTaskId);
+            }
+            return;
+          }
+          delayedEntry.scheduledTaskId = scheduledTaskId;
+        } catch (err) {
+          console.warn("经验落盘指令排程未确认:", err);
+          updateSessionStatus(
+            `经验落盘指令排程未确认：${err?.message || "请到隐藏专区核查或重试。"}`,
+            "warn",
+          );
+          return;
+        }
       }
-
-      // Finish in the background: no global button lock or completion navigation.
-      updateSessionStatus(`正在后台关闭终端 ${session.name}…`, "info");
-      const closed = await requestJson(`/api/terminal/sessions/${encodeURIComponent(session.id)}/close`, {
-        method: "POST",
-      });
 
       if (delayedEntry.cancelled) {
+        if (delayedEntry.scheduledTaskId && typeof cancelScheduledTerminalExperienceSave === "function") {
+          void cancelScheduledTerminalExperienceSave(delayedEntry.scheduledTaskId);
+          delayedEntry.scheduledTaskId = "";
+        }
         return;
       }
 
-      state.pendingCreatedSessionIds.delete(session.id);
-      state.sessions = state.sessions.filter((item) => item.id !== session.id);
+      const savedPath = hidden?.display_path || session.display_path || sessionPath(hidden) || sessionPath(session) || "";
+      const savedResumeId = resumeSnapshot.resumeId || session.agent_session_id || "";
       if (typeof rememberRecentlyClosedTerminal === "function") {
         rememberRecentlyClosedTerminal({
-          id: session.id,
-          name: closed?.name || hidden?.name || session.name,
-          path: closed?.path || sessionPath(hidden) || sessionPath(session),
-          displayPath: closed?.display_path || hidden?.display_path || session.display_path || "",
-          resumeId: closed?.resume_id || resumeSnapshot.resumeId,
-          command: closed?.resume_command || resumeSnapshot.command,
+          id: hidden?.id || session.id,
+          name: savedName,
+          path: sessionPath(hidden) || sessionPath(session),
+          displayPath: hidden?.display_path || session.display_path || "",
+          resumeId: savedResumeId,
+          command: resumeSnapshot.command,
           agentProgram: resumeSnapshot.program || "",
           openedAt: session.created_at || 0,
           state: "closed",
         });
+      } else if (typeof recordClosedTerminalLifecycle === "function") {
+        recordClosedTerminalLifecycle({
+          id: hidden?.id || session.id,
+          name: savedName,
+          path: sessionPath(hidden) || sessionPath(session),
+          displayPath: hidden?.display_path || session.display_path || "",
+          resumeId: savedResumeId,
+          command: resumeSnapshot.command,
+          openedAt: session.created_at || 0,
+          state: "closed",
+        });
       }
-      announceSessionMutation("deleted", closed);
+      updateSessionHiddenState(hidden?.id || session.id, true);
       renderSessions();
-      const closedName = closed?.name || hidden?.name || session.name;
-      const closedPath = closed?.display_path || hidden?.display_path || session.display_path || sessionPath(closed) || sessionPath(session) || "";
-      const closedResumeId = closed?.resume_id || resumeSnapshot.resumeId || "";
-      updateSessionStatus(`已关闭终端 ${session.name}（按 Ctrl+Alt+Z 可重新载入）。`, "ok", {
-        category: "window_close",
-        source: "terminal",
-        sessionId: session.id,
-        sessionName: closedName,
-        dedupeKey: `session-close:${session.id}`,
-        details: [
-          `终端：${closedName}`,
-          `会话 ID：${session.id}`,
-          closedPath ? `工作区：${closedPath}` : "",
-          closedResumeId ? `恢复会话 ID：${closedResumeId}` : "",
-        ].filter(Boolean).join("\n"),
-      });
+      updateSessionStatus(
+        `已提交经验落盘任务，${savedName} 已转入隐藏专区，完成后将自行关闭。`,
+        "ok",
+        {
+          category: "window_close",
+          source: "terminal",
+          sessionId: session.id,
+          sessionName: savedName,
+          dedupeKey: `session-save-close:${session.id}`,
+          details: [
+            `终端：${savedName}`,
+            `会话 ID：${session.id}`,
+            savedPath ? `工作区：${savedPath}` : "",
+            savedResumeId ? `恢复会话 ID：${savedResumeId}` : "",
+          ].filter(Boolean).join("\n"),
+        },
+      );
+      if (confirmation) {
+        reportTerminalExperienceSaveOutcome(confirmation, updateSessionStatus);
+      }
+      return;
     }
 
-    try {
-      const hidden = await delayedEntry.hidePromise;
-      if (!applyHiddenSuccess(hidden)) {
-        return;
+    // Finish in the background: no global button lock or completion navigation.
+    updateSessionStatus(`正在后台关闭终端 ${session.name}…`, "info");
+    const closed = await requestJson(`/api/terminal/sessions/${encodeURIComponent(session.id)}/close`, {
+      method: "POST",
+    });
+
+    if (delayedEntry.cancelled) {
+      return;
+    }
+
+    state.pendingCreatedSessionIds.delete(session.id);
+    state.sessions = state.sessions.filter((item) => item.id !== session.id);
+    if (typeof rememberRecentlyClosedTerminal === "function") {
+      rememberRecentlyClosedTerminal({
+        id: session.id,
+        name: closed?.name || hidden?.name || session.name,
+        path: closed?.path || sessionPath(hidden) || sessionPath(session),
+        displayPath: closed?.display_path || hidden?.display_path || session.display_path || "",
+        resumeId: closed?.resume_id || resumeSnapshot.resumeId,
+        command: closed?.resume_command || resumeSnapshot.command,
+        agentProgram: resumeSnapshot.program || "",
+        openedAt: session.created_at || 0,
+        state: "closed",
+      });
+    }
+    announceSessionMutation("deleted", closed);
+    renderSessions();
+    const closedName = closed?.name || hidden?.name || session.name;
+    const closedPath = closed?.display_path || hidden?.display_path || session.display_path || sessionPath(closed) || sessionPath(session) || "";
+    const closedResumeId = closed?.resume_id || resumeSnapshot.resumeId || "";
+    updateSessionStatus(`已关闭终端 ${session.name}（按 Ctrl+Alt+Z 可重新载入）。`, "ok", {
+      category: "window_close",
+      source: "terminal",
+      sessionId: session.id,
+      sessionName: closedName,
+      dedupeKey: `session-close:${session.id}`,
+      details: [
+        `终端：${closedName}`,
+        `会话 ID：${session.id}`,
+        closedPath ? `工作区：${closedPath}` : "",
+        closedResumeId ? `恢复会话 ID：${closedResumeId}` : "",
+      ].filter(Boolean).join("\n"),
+    });
+  }
+
+  try {
+    const hidden = await delayedEntry.hidePromise;
+    if (!applyHiddenSuccess(hidden)) {
+      return;
+    }
+    await continueDelayedClose(hidden);
+  } catch (error) {
+    if (delayedEntry.hideTimedOut) {
+      const entry = pendingTerminalLifecycleMutation(session.id, "hidden");
+      if (entry) {
+        entry.timedOut = true;
+        entry.authoritativeMismatch = false;
       }
-      await continueDelayedClose(hidden);
-    } catch (error) {
-      if (delayedEntry.hideTimedOut) {
-        const entry = pendingTerminalLifecycleMutation(session.id, "hidden");
-        if (entry) {
-          entry.timedOut = true;
-          entry.authoritativeMismatch = false;
-        }
-        delayedEntry.reconcileOnly = true;
-        updateSessionStatus("隐藏请求仍在后台处理，活动列表已先更新。", "info");
-        scheduleTerminalLifecycleRefresh(state.activeSessionId, {
-          mutation: lifecycleMutation,
-          sessionId: session.id,
-          onConfirmed: async (confirmedSession) => {
-            if (delayedEntry.cancelled || !pendingDelayedCloseEntryMatches(session.id, delayedEntry)) {
-              clearDelayedEntry();
-              clearPendingOperation();
-              return;
-            }
-            try {
-              await continueDelayedClose(confirmedSession || session);
-            } catch (closeError) {
-              updateSessionStatus(
-                `关闭终端 ${session.name} 失败：${closeError?.message || "请到隐藏专区重试。"}`,
-                "warn",
-              );
-            } finally {
-              clearDelayedEntry();
-              clearPendingOperation();
-            }
-          },
-          onFailure: () => {
-            rollbackHiddenMutation(new Error("隐藏请求未生效"));
-            renderSessions();
+      delayedEntry.reconcileOnly = true;
+      updateSessionStatus("隐藏请求仍在后台处理，活动列表已先更新。", "info");
+      scheduleTerminalLifecycleRefresh(state.activeSessionId, {
+        mutation: lifecycleMutation,
+        sessionId: session.id,
+        onConfirmed: async (confirmedSession) => {
+          if (delayedEntry.cancelled || !pendingDelayedCloseEntryMatches(session.id, delayedEntry)) {
             clearDelayedEntry();
             clearPendingOperation();
-          },
-          onExhausted: () => {
+            return;
+          }
+          try {
+            await continueDelayedClose(confirmedSession || session);
+          } catch (closeError) {
+            updateSessionStatus(
+              withExperienceSave
+                ? `经验落盘指令排程未确认：${closeError?.message || "请到隐藏专区核查或重试。"}`
+                : `关闭终端 ${session.name} 失败：${closeError?.message || "请到隐藏专区重试。"}`,
+              "warn",
+            );
+          } finally {
             clearDelayedEntry();
             clearPendingOperation();
-          },
-        });
-      } else if (delayedEntry.hideFailed) {
-        rollbackHiddenMutation(error);
-      } else {
-        clearDelayedEntry();
-        updateSessionStatus(`关闭终端 ${session.name} 失败：${error.message || "请到隐藏专区重试。"}`, "warn");
-      }
-    } finally {
-      if (!delayedEntry.reconcileOnly) {
-        clearDelayedEntry();
-        clearPendingOperation();
-      }
+          }
+        },
+        onFailure: () => {
+          rollbackHiddenMutation(new Error("隐藏请求未生效"));
+          renderSessions();
+          clearDelayedEntry();
+          clearPendingOperation();
+        },
+        onExhausted: () => {
+          clearDelayedEntry();
+          clearPendingOperation();
+        },
+      });
+    } else if (delayedEntry.hideFailed) {
+      rollbackHiddenMutation(error);
+    } else {
+      clearDelayedEntry();
+      updateSessionStatus(
+        withExperienceSave
+          ? `经验落盘指令排程未确认：${error?.message || "请到隐藏专区核查或重试。"}`
+          : `关闭终端 ${session.name} 失败：${error.message || "请到隐藏专区重试。"}`,
+        "warn",
+      );
+    }
+  } finally {
+    if (!delayedEntry.reconcileOnly) {
+      clearDelayedEntry();
+      clearPendingOperation();
     }
   }
 }

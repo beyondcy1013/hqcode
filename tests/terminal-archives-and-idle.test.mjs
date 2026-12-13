@@ -425,7 +425,7 @@ assert.match(
 
 assert.match(
   terminalExperienceSaveJs,
-  /\.agents\/skills\/<项目名>-ops\/SKILL\.md[\s\S]*更新旧内容而非重复追加[\s\S]*skill-bidirectional-sync/,
+  /\.agents\/skills\/<项目名>-ops\/SKILL\.md[\s\S]*直接覆盖更新[\s\S]*skill-bidirectional-sync/,
   "experience prompt should target the current project-local ops skill and synchronize to other agents",
 );
 

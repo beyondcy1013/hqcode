@@ -1,6 +1,6 @@
 [package]
 name = "hqcode"
-version = "1.10.24"
+version = "1.10.25"
 edition = "2024"
 
 [features]

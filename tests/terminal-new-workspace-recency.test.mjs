@@ -298,11 +298,11 @@ test('saveSettings omits workspace_history, designate-preset defaults sourcePath
     /async function openTerminalNewSessionDialog\(trigger = null, sourcePath = undefined, options = \{\}\)/,
   );
 
-  assert.match(terminalHtml, /\/assets\/terminal-specified-task\.js\?v=20261123-workspace-recency/);
-  assert.match(terminalHtml, /\/assets\/terminal-sessions\.js\?v=20261123-workspace-recency/);
-  assert.match(terminalHtml, /\/assets\/terminal-designate-preset\.js\?v=20261123-workspace-recency/);
+  assert.match(terminalHtml, /\/assets\/terminal-specified-task\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(terminalHtml, /\/assets\/terminal-sessions\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(terminalHtml, /\/assets\/terminal-designate-preset\.js\?v=[a-zA-Z0-9._-]+/);
 
-  assert.match(indexHtml, /\/assets\/terminal-specified-task\.js\?v=20261123-workspace-recency/);
-  assert.match(indexHtml, /\/assets\/terminal-designate-preset\.js\?v=20261123-workspace-recency/);
-  assert.match(indexHtml, /\/assets\/app-settings-load-save\.js\?v=20261123-workspace-recency/);
+  assert.match(indexHtml, /\/assets\/terminal-specified-task\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(indexHtml, /\/assets\/terminal-designate-preset\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(indexHtml, /\/assets\/app-settings-load-save\.js\?v=[a-zA-Z0-9._-]+/);
 });

@@ -54,16 +54,20 @@ test("unifiedDeliveryStatus maps all 6 canonical delivery states with anti-dupli
   assert.equal(unifiedDeliveryStatus({ status: "sending" }), "正在发送");
   assert.equal(
     unifiedDeliveryStatus({ status: "pending_confirmation" }),
-    "已提交，等待确认（请勿重复发送）",
+    "已提交，待确认接收（请勿重复发送）",
   );
   assert.equal(
     unifiedDeliveryStatus({ status: "submitted_pending_confirmation" }),
-    "已提交，等待确认（请勿重复发送）",
+    "已提交，待确认接收（请勿重复发送）",
   );
   assert.equal(unifiedDeliveryStatus({ status: "confirmed" }), "已确认接收");
   assert.equal(
     unifiedDeliveryStatus({ status: "submitted_unverifiable" }),
     "已提交，暂无法核验（请勿盲目重发）",
+  );
+  assert.equal(
+    unifiedDeliveryStatus({ status: "unknown" }),
+    "结果未知，暂无法核验（请勿盲目重发）",
   );
   assert.equal(unifiedDeliveryStatus({ status: "failed" }), "发送失败");
 });
@@ -97,6 +101,21 @@ test("renderDeliveryDiagnosticsHtml renders collapsible diagnostic details with 
   assert.match(html, /<dt>确认耗时<\/dt><dd class="mono-text">742 ms<\/dd>/);
   assert.match(html, /<dt>重复记录<\/dt><dd class="mono-text">0<\/dd>/);
   assert.doesNotMatch(html, /<script>/);
+
+  // Missing fields for queued (with delivery_id) & unknown normalized via normalizeUnifiedPasteTask
+  const { normalizeUnifiedPasteTask } = sandbox.WebClxUnifiedTasksRuntime;
+  const queuedTask = normalizeUnifiedPasteTask({ id: "123", due_at: 1, status: "queued", delivery_id: "a" });
+  const queuedHtml = renderDeliveryDiagnosticsHtml(queuedTask);
+  assert.match(queuedHtml, /<dt>终端写入<\/dt><dd class="mono-text">等待写入<\/dd>/);
+  assert.match(queuedHtml, /<dt>原生记录<\/dt><dd class="mono-text">待发送<\/dd>/);
+  assert.match(queuedHtml, /<dt>发送耗时<\/dt><dd class="mono-text">-<\/dd>/);
+  assert.match(queuedHtml, /<dt>重复记录<\/dt><dd class="mono-text">未统计<\/dd>/);
+
+  const unknownTask = normalizeUnifiedPasteTask({ id: "124", due_at: 1, status: "unknown" });
+  const unknownHtml = renderDeliveryDiagnosticsHtml(unknownTask);
+  assert.match(unknownHtml, /<dt>终端写入<\/dt><dd class="mono-text">不确定<\/dd>/);
+  assert.match(unknownHtml, /<dt>原生记录<\/dt><dd class="mono-text">未知<\/dd>/);
+  assert.match(unknownHtml, /<dt>重复记录<\/dt><dd class="mono-text">未统计<\/dd>/);
 });
 
 test("terminalMessageDeliveryState & summary distinguish confirmed, pending_confirmation, submitted_unverifiable, and failed", () => {

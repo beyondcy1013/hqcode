@@ -1,4 +1,5 @@
 const TERMINAL_EXPERIENCE_SAVE_DELAY_MS = 3000;
+const TERMINAL_EXPERIENCE_SAVE_GRACE_MS = 6000;
 const TERMINAL_CLOSE_GRACE_MS = 5000;
 const TERMINAL_RECENTLY_CLOSED_STORAGE_KEY = "webclx:recently-closed-terminals";
 const TERMINAL_RECENTLY_CLOSED_MAX = 20;
@@ -532,9 +533,9 @@ function terminalExperienceSavePrompt(session = {}, { closeAfterSave = true } = 
     ? `webclx terminal close "${sessionId}" || curl -s -X POST -H "X-WebClx-Local-Token: \${WEBCLX_LOCAL_API_TOKEN:-$(cat ~/.webclx-local-api-token 2>/dev/null)}" "http://127.0.0.1:11111/api/terminal/sessions/${encodedId}/close"`
     : `webclx terminal close || curl -s -X POST -H "X-WebClx-Local-Token: \${WEBCLX_LOCAL_API_TOKEN:-$(cat ~/.webclx-local-api-token 2>/dev/null)}" "http://127.0.0.1:11111/api/terminal/sessions/close"`;
   const completion = closeAfterSave
-    ? `确认完成后，请立即调用自行关闭终端接口自毁并退出本终端：${closeCmd}。`
-    : "完成后请汇报落盘结果，保留当前终端继续对话，不要关闭或退出本终端。";
-  return `[经验落盘] 请把本次关键运维经验落盘到当前项目工作目录 .agents 下的局部运维 skill（运维技能名为：项目名-ops）。优先更新已有运维 skill；如果有现成的运维技能只是不同名则改名为“项目名-ops”并同步更新目录与 name 元数据；没有则创建 .agents/skills/<项目名>-ops/SKILL.md，包含 name、description 元数据。落盘原则：落盘仅为未来遇到同类问题时提供关键字供反查追溯，只需指路，无需过度详细；除非内容较多或涉及多个项目，可写入对应文档中并在运维技能或主文档中仅保留关键字指路反查，以保持追加到运维技能或主文档的简洁性；若旧内容与新经验矛盾，更新旧内容而非重复追加；无重要经验则不写空泛内容。技能修改或创建完成后，使用技能同步技能 skill-bidirectional-sync 同步到各个 Agent（Codex、Claude、Cursor、Gemini、ZCode、Devin 等）配置目录中。${completion}`;
+    ? `完成后立即关闭本终端：${closeCmd}`
+    : "完成后汇报结果，保持本终端打开，不要关闭。";
+  return `[经验落盘] 仅当本次存在可复用的运维/部署/环境约束、隐蔽踩坑根因或旧规则纠偏时，落盘到 .agents/skills/<项目名>-ops/SKILL.md（已有不同名运维技能则改名为 <项目名>-ops 并同步 name；无则新建含 name/description）。一次性功能改动、常规排查流水账不落盘。写法：只记关键字与反查指路（详文另存文档，此处留索引），与旧条冲突时直接覆盖更新。有变更时用 skill-bidirectional-sync 同步各 Agent；无值得落盘的经验则跳过。${completion}`;
 }
 
 const TERMINAL_EXPERIENCE_SAVE_PROMPT = terminalExperienceSavePrompt();
@@ -586,14 +587,19 @@ function setTerminalExperienceSaveStatus(refs, message, tone = "muted") {
   refs.status.hidden = !message;
 }
 
-function scheduleTerminalExperienceSave(session) {
+function scheduleTerminalExperienceSave(session, { delayMs = TERMINAL_EXPERIENCE_SAVE_DELAY_MS } = {}) {
+  const parsedDelay = Number(delayMs);
+  const effectiveDelayMs = Math.max(
+    1000,
+    Number.isFinite(parsedDelay) ? parsedDelay : TERMINAL_EXPERIENCE_SAVE_DELAY_MS,
+  );
   return requestJson("/api/terminal/scheduled-inputs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       session_id: session.id,
       text: terminalExperienceSavePrompt(session),
-      due_at: Date.now() + TERMINAL_EXPERIENCE_SAVE_DELAY_MS,
+      due_at: Date.now() + effectiveDelayMs,
       label: "经验落盘",
       send_enter: true,
       task_type: "agent_message",
@@ -601,6 +607,16 @@ function scheduleTerminalExperienceSave(session) {
       repeat_interval_millis: 0,
     }),
   });
+}
+
+function cancelScheduledTerminalExperienceSave(taskId) {
+  const normalizedId = String(taskId || "").trim();
+  if (!normalizedId || typeof requestJson !== "function") {
+    return Promise.resolve(false);
+  }
+  return requestJson(`/api/terminal/scheduled-inputs/${encodeURIComponent(normalizedId)}`, {
+    method: "DELETE",
+  }).then(() => true, () => false);
 }
 
 function reportTerminalExperienceSaveOutcome(confirmation, report) {

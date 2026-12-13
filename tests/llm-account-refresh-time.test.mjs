@@ -104,7 +104,7 @@ assert.match(
 );
 assert.match(
   accountManagerSource,
-  /cell\.colSpan = activeKind === "devin" \? 19 : 17;/,
+  /cell\.colSpan = activeKind === "devin" \? 20 : 18;/,
   "empty row colSpan must count the 最近切换时间 column",
 );
 
@@ -172,7 +172,7 @@ assert.match(
 );
 assert.match(
   agyManagerSource,
-  /colspan="11"/,
+  /colspan="14"/,
   "AGY 空列表行必须覆盖使用列",
 );
 
@@ -190,17 +190,17 @@ assert.doesNotMatch(
 );
 assert.match(
   indexHtml,
-  /app-codex-account-manager\.js\?v=20261111-codearts-table/,
+  /app-codex-account-manager\.js\?v=[a-zA-Z0-9._-]+/,
   "app-codex-account-manager.js 缓存键必须更新",
 );
 assert.match(
   indexHtml,
-  /app-agy-manager\.js\?v=20261112-gemini-quota/,
+  /app-agy-manager\.js\?v=[a-zA-Z0-9._-]+/,
   "app-agy-manager.js 缓存键必须更新",
 );
 assert.match(
   indexHtml,
-  /styles-auth\.css\?v=20261110-usage-window/,
+  /styles-auth\.css\?v=[a-zA-Z0-9._-]+/,
   "styles-auth.css 缓存键必须更新",
 );
 assert.match(

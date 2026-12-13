@@ -10,22 +10,33 @@ const pages = [
   "../static/login.html",
 ];
 
+const themeInit = readFileSync(new URL("../static/theme-init.js", import.meta.url), "utf8");
+assert.match(
+  themeInit,
+  /localStorage\.getItem\(["']webclx:font-size-tiers["']\)/,
+  "theme-init.js must restore font-size-tiers from localStorage before first paint",
+);
+assert.match(
+  themeInit,
+  /--font-size-tier-1/,
+  "theme-init.js early typography script must set --font-size-tier-1",
+);
+assert.match(
+  themeInit,
+  /--font-size-tier-4/,
+  "theme-init.js early typography script must set --font-size-tier-4",
+);
+
 for (const pagePath of pages) {
   const content = readFileSync(new URL(pagePath, import.meta.url), "utf8");
-  assert.match(
-    content,
-    /<head>[\s\S]*?localStorage\.getItem\(["']webclx:font-size-tiers["']\)[\s\S]*?<\/head>/,
-    `${pagePath} must restore typography from localStorage inside <head> before first paint`,
-  );
-  assert.match(
-    content,
-    /--font-size-tier-1/,
-    `${pagePath} early typography script must set --font-size-tier-1`,
-  );
-  assert.match(
-    content,
-    /--font-size-tier-4/,
-    `${pagePath} early typography script must set --font-size-tier-4`,
+  const headMatch = content.match(/<head>([\s\S]*?)<\/head>/);
+  assert.ok(headMatch, `${pagePath} must have <head>`);
+  const themeTagMatch = headMatch[1].match(/<script\b[^>]*src="\/assets\/theme-init\.js\?v=[a-zA-Z0-9._-]+"[^>]*>/);
+  assert.ok(themeTagMatch, `${pagePath} must load /assets/theme-init.js inside <head> before first paint`);
+  assert.doesNotMatch(
+    themeTagMatch[0],
+    /\b(?:defer|async)\b/,
+    `${pagePath} theme-init.js must remain synchronous before first paint`,
   );
 }
 

@@ -1252,35 +1252,122 @@
     }
     return null;
   };
+  const isCredentialObject = (obj) => Boolean(
+    obj &&
+    typeof obj === "object" &&
+    !Array.isArray(obj) &&
+    (
+      obj.refresh_token ||
+      obj.refreshToken ||
+      (obj.token && typeof obj.token === "object" && (obj.token.refresh_token || obj.token.refreshToken)) ||
+      (obj.format === "webclx-native-login" &&
+        obj.files?.[".gemini/antigravity-cli/antigravity-oauth-token"])
+    ),
+  );
+  const extractCredentialItemsFromJson = (parsed) => {
+    if (isCredentialObject(parsed)) return [parsed];
+    for (const key of ["accounts", "items", "data"]) {
+      const list = parsed?.[key];
+      if (!Array.isArray(list)) continue;
+      const valid = list.filter(isCredentialObject);
+      if (valid.length) return valid;
+    }
+    return null;
+  };
   const scanMixedAccountText = (text) => {
     const events = [];
-    const emailPattern = /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})(?=\s*(?:----|\|))/g;
-    for (const match of text.matchAll(emailPattern)) {
-      events.push({ at: match.index, type: "email", value: match[1] });
-    }
+    const occupiedSpans = [];
+    const urlSpans = [];
+    const emailSpans = [];
+    const overlapsAny = (start, end, spans) =>
+      spans.some(([s, e]) => start < e && end > s);
+
     for (let i = text.indexOf("{"); i >= 0; ) {
       const blob = extractBalancedJson(text, i);
       if (!blob) { i = text.indexOf("{", i + 1); continue; }
+      let consumedEnd = i + 1;
       try {
         const parsed = JSON.parse(blob);
-        if (parsed && typeof parsed === "object" && (parsed.refresh_token || parsed.refreshToken)) {
-          events.push({ at: i, type: "json", value: parsed });
+        const extracted = extractCredentialItemsFromJson(parsed);
+        if (extracted && extracted.length) {
+          for (const entry of extracted) {
+            events.push({ at: i, type: "json", value: entry });
+          }
+          occupiedSpans.push([i, i + blob.length]);
+          consumedEnd = i + blob.length;
         }
       } catch (_) {}
-      i = text.indexOf("{", i + blob.length);
+      i = text.indexOf("{", consumedEnd);
     }
+
+    for (const match of text.matchAll(/https?:\/\/\S+/g)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (!overlapsAny(start, end, occupiedSpans)) {
+        urlSpans.push([start, end]);
+      }
+    }
+
+    const keyedTokenPattern = /["']?(?:refresh_token|refreshToken)["']?\s*[:=]\s*["']?((?:(?!----)[^\s"',;|{}]){16,})["']?/g;
+    for (const match of text.matchAll(keyedTokenPattern)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (overlapsAny(start, end, occupiedSpans)) continue;
+      events.push({ at: start, type: "token", value: match[1] });
+      occupiedSpans.push([start, end]);
+    }
+
+    const bareTokenPattern = /(?<![A-Za-z0-9_/.])1\/\/(?:(?!----)[A-Za-z0-9_-]){13,}/g;
+    for (const match of text.matchAll(bareTokenPattern)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (overlapsAny(start, end, occupiedSpans)) continue;
+      events.push({ at: start, type: "token", value: match[0] });
+      occupiedSpans.push([start, end]);
+    }
+
+    const emailPattern = /([A-Za-z0-9](?:(?!----)[A-Za-z0-9._%+-])*@[A-Za-z0-9.-]+\.[A-Za-z]{2,})(?![A-Za-z0-9_])/g;
+    for (const match of text.matchAll(emailPattern)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (overlapsAny(start, end, occupiedSpans) || overlapsAny(start, end, urlSpans)) continue;
+      events.push({ at: start, type: "email", value: match[1] });
+      emailSpans.push([start, end]);
+    }
+
+    const twoFaPattern = /(?<![A-Za-z0-9_=/])(?:([A-Z2-7]{4}(?: [A-Z2-7]{4}){3,15}|[a-z2-7]{4}(?: [a-z2-7]{4}){3,15})|([A-Z2-7]{16,64}={0,6}|[a-z2-7]{16,64}={0,6}))(?![A-Za-z0-9_])/g;
+    for (const match of text.matchAll(twoFaPattern)) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (
+        overlapsAny(start, end, occupiedSpans) ||
+        overlapsAny(start, end, urlSpans) ||
+        overlapsAny(start, end, emailSpans)
+      ) {
+        continue;
+      }
+      const raw = match[0];
+      if (!/[A-Za-z]/.test(raw)) continue;
+      events.push({ at: start, type: "twofa", value: raw.replace(/\s+/g, "").toUpperCase() });
+    }
+
     events.sort((a, b) => a.at - b.at);
     const items = [];
     let pendingEmails = [];
+    let pendingTwoFa = null;
     for (const event of events) {
       if (event.type === "email") { pendingEmails.push(event.value); continue; }
-      const item = { ...event.value };
+      if (event.type === "twofa") { pendingTwoFa = event.value; continue; }
+      const item = event.type === "json" ? { ...event.value } : { refresh_token: event.value };
       if (typeof item.email !== "string" || !item.email.includes("@")) {
         const bestEmail = pendingEmails.find((e) => e.toLowerCase().endsWith("@gmail.com")) || pendingEmails[0];
-        if (!bestEmail) continue;
-        item.email = bestEmail;
+        if (bestEmail) item.email = bestEmail;
+      }
+      if (pendingTwoFa && (typeof item.note !== "string" || !item.note.trim())) {
+        item.note = pendingTwoFa;
       }
       pendingEmails = [];
+      pendingTwoFa = null;
       items.push(item);
     }
     return items;
@@ -1317,16 +1404,111 @@
     }
     const items = scanMixedAccountText(text);
     if (items.length) return items;
-    throw new Error("需要包含 email 和 refresh_token 的 JSON 数组");
+    throw new Error("未识别到有效的账号 JSON 或 refresh_token（支持 JSON、email----密码----2FA----1//... 及裸 refresh_token）");
   };
-  const openImportDialog = () => {
+  const formatRecentAgo = (secs) => {
+    const value = Math.max(0, Number(secs || 0));
+    if (value < 60) return `${Math.round(value)} 秒前`;
+    return `${Math.max(1, Math.round(value / 60))} 分钟前`;
+  };
+  const formatImportResultMessage = (result, prefix = "") => {
+    const imported = Number(result.imported || 0);
+    const updated = Number(result.updated || 0);
+    const skipped = Number(result.skipped || 0);
+    const errors = Array.isArray(result.errors) ? result.errors.filter(Boolean) : [];
+    let message = `${prefix}已导入 ${imported} 个新账号，更新 ${updated} 个账号。`;
+    if (skipped) message += `跳过 ${skipped} 个。`;
+    if (errors.length) message += errors.join("；");
+    return { message, skipped };
+  };
+  async function importWorkspaceJsonFile(fileName) {
+    try {
+      setStatus(`正在从 ${fileName} 导入 AGY 账号…`, "info");
+      setImportStatus(`正在从 ${fileName} 导入…`, "info");
+      const result = await request("/api/agy/presets/import-workspace-file", {
+        method: "POST",
+        body: JSON.stringify({ name: fileName }),
+      });
+      const { message, skipped } = formatImportResultMessage(result, `已从 ${fileName} 处理：`);
+      setStatus(message, skipped ? "info" : "success");
+      setImportStatus(message, skipped ? "info" : "success");
+      await load();
+      if (!skipped) closeImportDialog();
+    } catch (error) {
+      setStatus(error.message, "error");
+      setImportStatus(error.message, "error");
+    }
+  }
+  const renderRecentImportFiles = (workspaceRoot, files) => {
+    const container = document.getElementById("agy-import-recent-files");
+    if (!container) return;
+    container.textContent = "";
+    if (!Array.isArray(files) || !files.length) {
+      container.hidden = true;
+      return;
+    }
+    container.hidden = false;
+    const title = document.createElement("div");
+    title.textContent = `在全局工作目录 (${workspaceRoot || "当前工作目录"}) 检测到近 10 分钟内修改的 AGY JSON 文件：`;
+    container.appendChild(title);
+    for (const file of files) {
+      const row = document.createElement("div");
+      row.style.display = "flex";
+      row.style.alignItems = "center";
+      row.style.justifyContent = "space-between";
+      row.style.gap = "8px";
+      row.style.marginTop = "6px";
+      const info = document.createElement("span");
+      const emails = Array.isArray(file.emails) && file.emails.length ? `（${file.emails.join("、")}）` : "";
+      info.textContent = `${file.name} · ${formatRecentAgo(file.modified_ago_secs)} · ${file.account_count || 1} 个账号${emails}`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "button secondary";
+      btn.textContent = "直接导入";
+      btn.addEventListener("click", () => importWorkspaceJsonFile(file.name));
+      row.appendChild(info);
+      row.appendChild(btn);
+      container.appendChild(row);
+    }
+  };
+  const showImportDialog = () => {
     const dialog = document.getElementById("agy-import-dialog");
-    setImportStatus("");
     if (!dialog) return;
     if (typeof dialog.showModal === "function") {
       if (!dialog.open) dialog.showModal();
     } else dialog.setAttribute("open", "");
     document.getElementById("agy-import-text")?.focus();
+  };
+  const openImportDialog = async () => {
+    setImportStatus("");
+    renderRecentImportFiles("", []);
+    let recentFiles = [];
+    let workspaceRoot = "";
+    try {
+      const data = await request("/api/agy/presets/recent-import-files");
+      recentFiles = Array.isArray(data?.files) ? data.files : [];
+      workspaceRoot = String(data?.workspace_root || "");
+    } catch (_) {
+      recentFiles = [];
+    }
+    if (recentFiles.length) {
+      const latest = recentFiles[0];
+      const emails = Array.isArray(latest.emails) && latest.emails.length
+        ? `\n账号：${latest.emails.join("、")}`
+        : "";
+      const extra = recentFiles.length > 1
+        ? `\n（另有 ${recentFiles.length - 1} 个近 10 分钟修改的 JSON 文件可在弹窗中选择）`
+        : "";
+      const promptText = `在全局工作目录「${workspaceRoot || "当前工作目录"}」发现最近 10 分钟内新修改的 AGY 账号文件：\n\n${latest.name}（${formatRecentAgo(latest.modified_ago_secs)}，${latest.account_count || 1} 个账号）${emails}${extra}\n\n是否直接导入该文件？`;
+      if (window.confirm(promptText)) {
+        await importWorkspaceJsonFile(latest.name);
+        return;
+      }
+      showImportDialog();
+      renderRecentImportFiles(workspaceRoot, recentFiles);
+      return;
+    }
+    showImportDialog();
   };
   const closeImportDialog = () => {
     const dialog = document.getElementById("agy-import-dialog");
@@ -1362,15 +1544,10 @@
     catch (error) { setImportStatus(error.message, "error"); return; }
     if (!window.confirm(`确定导入 ${items.length} 个 AGY 账号吗？相同邮箱会更新已有 refresh token。`)) return;
     try {
-      setImportStatus("正在导入…", "info");
+      const hasMissingEmail = items.some((item) => !item || typeof item.email !== "string" || !item.email.includes("@"));
+      setImportStatus(hasMissingEmail ? "正在导入（无邮箱项将通过 OAuth 自动解析邮箱）…" : "正在导入…", "info");
       const result = await request("/api/agy/presets/import", { method: "POST", body: JSON.stringify(items) });
-      const imported = Number(result.imported || 0);
-      const updated = Number(result.updated || 0);
-      const skipped = Number(result.skipped || 0);
-      const errors = Array.isArray(result.errors) ? result.errors.filter(Boolean) : [];
-      let message = `已导入 ${imported} 个新账号，更新 ${updated} 个账号。`;
-      if (skipped) message += `跳过 ${skipped} 个。`;
-      if (errors.length) message += errors.join("；");
+      const { message, skipped } = formatImportResultMessage(result);
       setStatus(message, skipped ? "info" : "success");
       setImportStatus(message, skipped ? "info" : "success");
       if (!skipped && area) area.value = "";

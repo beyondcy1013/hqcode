@@ -13,7 +13,7 @@ Usage: curl -fsSL https://raw.githubusercontent.com/beyondcy1013/hqcode/main/ins
 Install HQCode from its latest verified GitHub release.
 
 Options:
-  --version <version>   Install a release tag such as 1.10.24 (default: latest)
+  --version <version>   Install a release tag such as 1.10.25 (default: latest)
   --prefix <path>       Installation prefix (default: ~/.local)
   --no-start            Install without starting HQCode
   --url <api-url>       GitHub releases API base URL

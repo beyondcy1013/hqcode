@@ -15,6 +15,7 @@ import json
 import os
 import secrets
 import statistics
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -33,6 +34,7 @@ DEFAULT_CHROMIUM = os.environ.get(
 )
 TOKEN_PATH = Path("/home/bin/webclx/.webclx-local-api-token")
 OWNER_PREFIX = "perf-profile-fixture"
+DEFAULT_CLEANUP_RETRY_DELAY = 6.0
 
 
 def pct(values, fraction):
@@ -71,6 +73,94 @@ def api_call(base_url, token, method, path, body=None, headers=None):
         raw = resp.read()
         elapsed_ms = round((time.monotonic() - t0) * 1000, 2)
         return resp.status, elapsed_ms, (json.loads(raw.decode("utf-8")) if raw else {})
+
+
+def cleanup_created_sessions(base_url, token, session_ids, source, retry_delay=None):
+    delay = DEFAULT_CLEANUP_RETRY_DELAY if retry_delay is None else retry_delay
+    failures = []
+    for sid in session_ids:
+        last_err = None
+        for attempt in range(5):
+            try:
+                api_call(
+                    base_url,
+                    token,
+                    "DELETE",
+                    f"/api/terminal/sessions/{sid}",
+                    headers={
+                        "X-WebClx-Confirm-Session": sid,
+                        "X-WebClx-Delete-Source": source,
+                    },
+                )
+                last_err = None
+                break
+            except urllib.error.HTTPError as err:
+                if err.code == 404:
+                    last_err = None
+                    break
+                last_err = err
+                if err.code == 429 and attempt < 4:
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                break
+            except Exception as err:
+                last_err = err
+                break
+        if last_err is not None:
+            failures.append((sid, repr(last_err)))
+    return failures
+
+
+def cleanup_or_report_sessions(base_url, token, session_ids, source, primary_exc=None, retry_delay=None):
+    failures = cleanup_created_sessions(base_url, token, session_ids, source, retry_delay=retry_delay)
+    if not failures:
+        return
+    detail = "; ".join(f"{sid}: {err}" for sid, err in failures)
+    msg = f"cleanup failed for {source}: {detail}"
+    if primary_exc is None:
+        raise RuntimeError(msg)
+    if hasattr(primary_exc, "add_note"):
+        primary_exc.add_note(msg)
+    print(f"[cleanup-error] {msg}", file=sys.stderr)
+
+
+async def close_context_safely(ctx, label, primary_exc=None):
+    if ctx is None:
+        return None
+    try:
+        await ctx.close()
+        return None
+    except BaseException as close_err:
+        msg = f"{label} close failed: {close_err!r}"
+        if primary_exc is not None:
+            if hasattr(primary_exc, "add_note"):
+                primary_exc.add_note(msg)
+            print(f"[close-error] {msg}", file=sys.stderr)
+            return None
+        return close_err
+
+
+def check_fixture_residue(base_url, token, owner_prefix=OWNER_PREFIX):
+    _, _, final_list = api_call(base_url, token, "GET", "/api/terminal/sessions?all=true")
+    return [
+        s["id"]
+        for s in final_list.get("sessions", [])
+        if str(s.get("owner_key") or "").startswith(owner_prefix)
+    ]
+
+
+def attach_api_request_logger(page, api_log):
+    def on_request(req):
+        try:
+            u = urlparse(req.url)
+        except Exception:
+            return
+        if u.path.startswith("/api/"):
+            api_log.append((time.monotonic(), u.path))
+
+    page.on("request", on_request)
+    return on_request
 
 
 def measure_live_http_assets(base_url, token):
@@ -216,12 +306,7 @@ def measure_live_backend_session_api(base_url, token, samples=10):
             except Exception:
                 pass
 
-    _, _, final_list = api_call(base_url, token, "GET", "/api/terminal/sessions?all=true")
-    residue = [
-        s["id"]
-        for s in final_list.get("sessions", [])
-        if str(s.get("owner_key", "")).startswith(OWNER_PREFIX)
-    ]
+    residue = check_fixture_residue(base_url, token)
     return {
         "metric_scope": "live_backend_http_api",
         "create_session_ms": summarize(create_ms, create_failures),
@@ -309,8 +394,8 @@ def install_sanctioned_routes(page, base_url, token, mock_sessions, api_log=None
 
 async def inject_perf_observers(page):
     await page.add_init_script(
-        """() => {
-          window.__perfMetrics = { fcp: null, lcp: null, longTasks: [] };
+        """(() => {
+          window.__perfMetrics = { initialized: true, fcp: null, lcp: null, longTasks: [] };
           try {
             new PerformanceObserver((list) => {
               for (const entry of list.getEntries()) {
@@ -338,82 +423,118 @@ async def inject_perf_observers(page):
               }
             }).observe({ type: 'longtask', buffered: true });
           } catch {}
-        }"""
+        })();"""
     )
 
 
-async def collect_page_load(browser, base_url, token, storage_state, path_url, cold=True, runs=3):
+async def collect_page_load(browser, base_url, token, storage_state, path_url, cold=True, runs=3, workspace="/home/codes"):
     records = []
-    sessions = [
-        {"id": "s_perf_1", "name": "perf-1", "path": "tools/webClx", "display_path": "/tools/webClx", "idle": False, "connected": True, "created_at": 1, "last_opened_at": 100}
-    ]
+    sessions = []
+    real_created_ids = []
     ctx = None
-    if not cold:
-        ctx_kwargs = {"viewport": {"width": 1440, "height": 900}}
-        if storage_state:
-            ctx_kwargs["storage_state"] = storage_state
-        ctx = await browser.new_context(**ctx_kwargs)
+    primary_exc = None
 
     try:
-        for i in range(runs):
+        if storage_state:
+            _, _, sess = api_call(
+                base_url,
+                token,
+                "POST",
+                "/api/terminal/sessions",
+                {"path": workspace, "origin": "normal", "owner_key": f"{OWNER_PREFIX}-load-{secrets.token_hex(4)}"},
+            )
+            real_created_ids.append(sess["id"])
+            target_url = f"/terminal?session={real_created_ids[0]}" if "/terminal" in path_url else path_url
+        else:
+            sessions = [
+                {"id": "s_perf_1", "name": "perf-1", "path": "tools/webClx", "display_path": "/tools/webClx", "idle": False, "connected": True, "created_at": 1, "last_opened_at": 100}
+            ]
+            target_url = path_url
+
+        if not cold:
+            ctx_kwargs = {"viewport": {"width": 1440, "height": 900}}
+            if storage_state:
+                ctx_kwargs["storage_state"] = storage_state
+            ctx = await browser.new_context(**ctx_kwargs)
+
+        for _ in range(runs):
             local_ctx = ctx
             if cold:
                 ctx_kwargs = {"viewport": {"width": 1440, "height": 900}}
                 if storage_state:
                     ctx_kwargs["storage_state"] = storage_state
                 local_ctx = await browser.new_context(**ctx_kwargs)
-            page = await local_ctx.new_page()
-            await inject_perf_observers(page)
-            cdp = await local_ctx.new_cdp_session(page)
-            await cdp.send("Performance.enable")
-            if not storage_state:
-                r1, r2 = install_sanctioned_routes(page, base_url, token, sessions)
-                await r1
-                await r2
+            iter_exc = None
+            try:
+                page = await local_ctx.new_page()
+                await inject_perf_observers(page)
+                cdp = await local_ctx.new_cdp_session(page)
+                await cdp.send("Performance.enable")
+                if not storage_state:
+                    r1, r2 = install_sanctioned_routes(page, base_url, token, sessions)
+                    await r1
+                    await r2
 
-            t0 = time.monotonic()
-            await page.goto(f"{base_url}{path_url}", wait_until="load")
-            if "/terminal" in path_url:
-                await page.wait_for_function("typeof state !== 'undefined' && Boolean(activeTerminalContext?.term)", timeout=15000)
-            await page.wait_for_timeout(150)
-            wall_ms = round((time.monotonic() - t0) * 1000, 2)
+                t0 = time.monotonic()
+                await page.goto(f"{base_url}{target_url}", wait_until="load")
+                if "/terminal" in path_url:
+                    await page.wait_for_function("typeof state !== 'undefined' && Boolean(activeTerminalContext?.term)", timeout=15000)
+                await page.wait_for_timeout(150)
+                wall_ms = round((time.monotonic() - t0) * 1000, 2)
 
-            nav = await page.evaluate(
-                """() => {
-                  const n = performance.getEntriesByType('navigation')[0];
-                  const res = performance.getEntriesByType('resource');
-                  const transfer = res.reduce((acc, x) => acc + (x.transferSize || 0), 0);
-                  const decoded = res.reduce((acc, x) => acc + (x.decodedBodySize || 0), 0);
-                  const pm = window.__perfMetrics || { longTasks: [] };
-                  const fcpEntry = performance.getEntriesByName('first-contentful-paint')[0];
-                  return {
-                    ttfb: n ? (n.responseStart - n.requestStart) : 0,
-                    dcl: n ? n.domContentLoadedEventEnd : 0,
-                    load: n ? n.loadEventEnd : 0,
-                    fcp: pm.fcp ?? (fcpEntry ? fcpEntry.startTime : null),
-                    lcp: pm.lcp ?? null,
-                    longTaskCount: (pm.longTasks || []).length,
-                    longTaskMs: (pm.longTasks || []).reduce((a, b) => a + b.duration, 0),
-                    resourceCount: res.length,
-                    transferBytes: transfer,
-                    decodedBytes: decoded,
-                    url: window.location.href,
-                  };
-                }"""
-            )
-            cdp_raw = await cdp.send("Performance.getMetrics")
-            cdp_map = {m["name"]: m["value"] for m in cdp_raw.get("metrics", [])}
-            nav["wallMs"] = wall_ms
-            nav["scriptDurationMs"] = round(cdp_map.get("ScriptDuration", 0) * 1000, 2)
-            nav["jsHeapMb"] = round(cdp_map.get("JSHeapUsedSize", 0) / (1024 * 1024), 2)
-            nav["domNodes"] = int(cdp_map.get("Nodes", 0))
-            records.append(nav)
-            await page.close()
-            if cold:
-                await local_ctx.close()
+                nav = await page.evaluate(
+                    """() => {
+                      const pm = window.__perfMetrics;
+                      if (!pm || !pm.initialized) {
+                        throw new Error('performance observers were not initialized on page');
+                      }
+                      const n = performance.getEntriesByType('navigation')[0];
+                      const res = performance.getEntriesByType('resource');
+                      const transfer = res.reduce((acc, x) => acc + (x.transferSize || 0), 0);
+                      const decoded = res.reduce((acc, x) => acc + (x.decodedBodySize || 0), 0);
+                      const fcpEntry = performance.getEntriesByName('first-contentful-paint')[0];
+                      return {
+                        ttfb: n ? (n.responseStart - n.requestStart) : 0,
+                        dcl: n ? n.domContentLoadedEventEnd : 0,
+                        load: n ? n.loadEventEnd : 0,
+                        fcp: pm.fcp ?? (fcpEntry ? fcpEntry.startTime : null),
+                        lcp: pm.lcp ?? null,
+                        longTaskCount: pm.longTasks.length,
+                        longTaskMs: pm.longTasks.reduce((a, b) => a + b.duration, 0),
+                        resourceCount: res.length,
+                        transferBytes: transfer,
+                        decodedBytes: decoded,
+                        url: window.location.href,
+                      };
+                    }"""
+                )
+                cdp_raw = await cdp.send("Performance.getMetrics")
+                cdp_map = {m["name"]: m["value"] for m in cdp_raw.get("metrics", [])}
+                nav["wallMs"] = wall_ms
+                nav["scriptDurationMs"] = round(cdp_map.get("ScriptDuration", 0) * 1000, 2)
+                nav["jsHeapMb"] = round(cdp_map.get("JSHeapUsedSize", 0) / (1024 * 1024), 2)
+                nav["domNodes"] = int(cdp_map.get("Nodes", 0))
+                records.append(nav)
+                await page.close()
+            except BaseException as exc:
+                iter_exc = exc
+                raise
+            finally:
+                if cold and local_ctx is not None:
+                    close_err = await close_context_safely(local_ctx, "cold context", primary_exc=iter_exc)
+                    if iter_exc is None and close_err is not None:
+                        raise close_err
+    except BaseException as exc:
+        primary_exc = exc
+        raise
     finally:
-        if ctx is not None:
-            await ctx.close()
+        close_err = await close_context_safely(ctx, "warm context", primary_exc=primary_exc)
+        effective_exc = primary_exc or close_err
+        cleanup_or_report_sessions(
+            base_url, token, real_created_ids, "terminal-performance-profile-load", primary_exc=effective_exc
+        )
+        if primary_exc is None and close_err is not None:
+            raise close_err
 
     return {
         "cache": "cold" if cold else "warm",
@@ -436,29 +557,51 @@ async def collect_page_load(browser, base_url, token, storage_state, path_url, c
     }
 
 
-async def collect_terminal_interaction_and_scaling(browser, base_url, token, storage_state, samples=10):
-    sessions = [
-        {"id": f"s_scale_{i}", "name": f"perf-{i}", "path": "tools/webClx", "display_path": "/tools/webClx", "idle": False, "connected": True, "created_at": i, "last_opened_at": 100 - i}
-        for i in range(1, 11)
-    ]
-    ctx_kwargs = {"viewport": {"width": 1440, "height": 900}}
-    if storage_state:
-        ctx_kwargs["storage_state"] = storage_state
-    ctx = await browser.new_context(**ctx_kwargs)
-    page = await ctx.new_page()
-    cdp = await ctx.new_cdp_session(page)
-    await cdp.send("Performance.enable")
+async def collect_terminal_interaction_and_scaling(browser, base_url, token, storage_state, samples=10, workspace="/home/codes"):
+    real_created_ids = []
+    ctx = None
     api_log = []
     ws_sockets = []
+    primary_exc = None
 
     try:
+        if storage_state:
+            sessions = []
+            for i in range(1, 11):
+                _, _, sess = api_call(
+                    base_url,
+                    token,
+                    "POST",
+                    "/api/terminal/sessions",
+                    {"path": workspace, "origin": "normal", "owner_key": f"{OWNER_PREFIX}-scale-{secrets.token_hex(4)}-{i}"},
+                )
+                real_created_ids.append(sess["id"])
+                sessions.append(sess)
+            session_ids = [s["id"] for s in sessions]
+            start_url = f"{base_url}/terminal?session={session_ids[0]}"
+        else:
+            sessions = [
+                {"id": f"s_scale_{i}", "name": f"perf-{i}", "path": "tools/webClx", "display_path": "/tools/webClx", "idle": False, "connected": True, "created_at": i, "last_opened_at": 100 - i}
+                for i in range(1, 11)
+            ]
+            session_ids = [s["id"] for s in sessions]
+            start_url = f"{base_url}/terminal?path=tools%2FwebClx&session={session_ids[0]}"
+
+        ctx_kwargs = {"viewport": {"width": 1440, "height": 900}}
+        if storage_state:
+            ctx_kwargs["storage_state"] = storage_state
+        ctx = await browser.new_context(**ctx_kwargs)
+        page = await ctx.new_page()
+        cdp = await ctx.new_cdp_session(page)
+        await cdp.send("Performance.enable")
+        attach_api_request_logger(page, api_log)
         if not storage_state:
-            r1, r2 = install_sanctioned_routes(page, base_url, token, sessions, api_log=api_log, ws_sockets=ws_sockets)
+            r1, r2 = install_sanctioned_routes(page, base_url, token, sessions, api_log=None, ws_sockets=ws_sockets)
             await r1
             await r2
 
         t_first = time.monotonic()
-        await page.goto(f"{base_url}/terminal?path=tools%2FwebClx&session=s_scale_1", wait_until="domcontentloaded")
+        await page.goto(start_url, wait_until="domcontentloaded")
         await page.wait_for_function("() => typeof activeTerminalContext !== 'undefined' && activeTerminalContext?.socket?.readyState === WebSocket.OPEN && activeTerminalContext?.term?.cols > 0", timeout=15000)
         first_connect_ms = round((time.monotonic() - t_first) * 1000, 2)
 
@@ -473,10 +616,10 @@ async def collect_terminal_interaction_and_scaling(browser, base_url, token, sto
             return round((time.monotonic() - t0) * 1000, 2)
 
         # Warm up 2 terminals so switch measures cached path
-        await switch_to("s_scale_2")
+        await switch_to(session_ids[1])
         cached_switch_ms = []
         for i in range(samples):
-            target = "s_scale_1" if i % 2 == 0 else "s_scale_2"
+            target = session_ids[0] if i % 2 == 0 else session_ids[1]
             cached_switch_ms.append(await switch_to(target))
 
         # Key-to-echo latency on active xterm
@@ -513,12 +656,24 @@ async def collect_terminal_interaction_and_scaling(browser, base_url, token, sto
         scaling = {}
         for tier in (1, 5, 10):
             if tier > 1:
-                for i in range(1, tier + 1):
-                    await switch_to(f"s_scale_{i}")
-            tier_switches = [await switch_to(f"s_scale_{(i % tier) + 1}") for i in range(3)]
+                for i in range(tier):
+                    await switch_to(session_ids[i])
+            tier_switches = [await switch_to(session_ids[i % tier]) for i in range(3)]
             metrics_raw = await cdp.send("Performance.getMetrics")
             m = {item["name"]: item["value"] for item in metrics_raw.get("metrics", [])}
-            ctx_count = await page.evaluate("() => (typeof terminalContexts !== 'undefined' ? terminalContexts.size : 1)")
+            ctx_count = await page.evaluate(
+                """() => {
+                  let count = 0;
+                  if (typeof forEachTerminalSessionContext === 'function') {
+                    forEachTerminalSessionContext(() => { count += 1; });
+                    return count;
+                  }
+                  if (typeof terminalContexts !== 'undefined' && typeof terminalContexts.size === 'number') {
+                    return terminalContexts.size;
+                  }
+                  return activeTerminalContext ? 1 : 0;
+                }"""
+            )
             scaling[str(tier)] = {
                 "cached_contexts": ctx_count,
                 "js_heap_used_mb": round(m.get("JSHeapUsedSize", 0) / (1024 * 1024), 2),
@@ -564,8 +719,17 @@ async def collect_terminal_interaction_and_scaling(browser, base_url, token, sto
                 "hidden_by_endpoint": count_by_path(hidden_reqs),
             },
         }
+    except BaseException as exc:
+        primary_exc = exc
+        raise
     finally:
-        await ctx.close()
+        close_err = await close_context_safely(ctx, "scale context", primary_exc=primary_exc)
+        effective_exc = primary_exc or close_err
+        cleanup_or_report_sessions(
+            base_url, token, real_created_ids, "terminal-performance-profile-scale", primary_exc=effective_exc
+        )
+        if primary_exc is None and close_err is not None:
+            raise close_err
 
 
 async def main_async(args):
@@ -574,30 +738,62 @@ async def main_async(args):
 
     live_assets = measure_live_http_assets(args.base_url, token)
     live_backend_api = measure_live_backend_session_api(args.base_url, token, samples=args.samples)
+    _, _, settings = api_call(args.base_url, token, "GET", "/api/settings")
+    workspace = settings.get("workspace_dir") or "/home/codes"
 
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            executable_path=args.chromium,
-            headless=True,
-            args=["--no-sandbox"],
-        )
-        try:
-            page_loads = {
-                "terminal_cold": await collect_page_load(browser, args.base_url, token, storage_state, "/terminal?path=tools%2FwebClx&session=s_perf_1", cold=True, runs=3),
-                "terminal_warm": await collect_page_load(browser, args.base_url, token, storage_state, "/terminal?path=tools%2FwebClx&session=s_perf_1", cold=False, runs=3),
-                "llm_api_cold": await collect_page_load(browser, args.base_url, token, storage_state, "/llm_api", cold=True, runs=3),
-                "llm_api_warm": await collect_page_load(browser, args.base_url, token, storage_state, "/llm_api", cold=False, runs=3),
-            }
-            interaction_and_scaling = await collect_terminal_interaction_and_scaling(
-                browser, args.base_url, token, storage_state, samples=args.samples
+    final_cleanup_residue = []
+    primary_exc = None
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(
+                executable_path=args.chromium,
+                headless=True,
+                args=["--no-sandbox"],
             )
-        finally:
-            await browser.close()
-
+            try:
+                page_loads = {
+                    "terminal_cold": await collect_page_load(browser, args.base_url, token, storage_state, "/terminal?path=tools%2FwebClx&session=s_perf_1", cold=True, runs=3, workspace=workspace),
+                    "terminal_warm": await collect_page_load(browser, args.base_url, token, storage_state, "/terminal?path=tools%2FwebClx&session=s_perf_1", cold=False, runs=3, workspace=workspace),
+                    "llm_api_cold": await collect_page_load(browser, args.base_url, token, storage_state, "/llm_api", cold=True, runs=3, workspace=workspace),
+                    "llm_api_warm": await collect_page_load(browser, args.base_url, token, storage_state, "/llm_api", cold=False, runs=3, workspace=workspace),
+                }
+                interaction_and_scaling = await collect_terminal_interaction_and_scaling(
+                    browser, args.base_url, token, storage_state, samples=args.samples, workspace=workspace
+                )
+            except BaseException as exc:
+                primary_exc = exc
+                raise
+            finally:
+                close_err = await close_context_safely(browser, "browser", primary_exc=primary_exc)
+                if primary_exc is None and close_err is not None:
+                    primary_exc = close_err
+                    raise close_err
+    except BaseException as exc:
+        if primary_exc is None:
+            primary_exc = exc
+        raise
+    finally:
+        try:
+            final_cleanup_residue = check_fixture_residue(args.base_url, token)
+        except BaseException as residue_err:
+            if primary_exc is not None:
+                msg = f"post-browser residue check failed: {residue_err!r}"
+                if hasattr(primary_exc, "add_note"):
+                    primary_exc.add_note(msg)
+                print(f"[residue-check-error] {msg}", file=sys.stderr)
+            else:
+                raise
+        else:
+            if primary_exc is not None and final_cleanup_residue:
+                msg = f"post-browser fixture residue remained: {final_cleanup_residue}"
+                if hasattr(primary_exc, "add_note"):
+                    primary_exc.add_note(msg)
+                print(f"[residue-error] {msg}", file=sys.stderr)
     report = {
         "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "base_url": args.base_url,
         "authenticated_storage_state": bool(storage_state),
+        "cleanup_residue": final_cleanup_residue,
         "live_assets": live_assets,
         "live_backend_api": live_backend_api,
         "page_loads": page_loads,
@@ -609,6 +805,7 @@ async def main_async(args):
         out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2, ensure_ascii=False))
     assert not live_backend_api["cleanup_residue"], f"fixture residue remained: {live_backend_api['cleanup_residue']}"
+    assert not final_cleanup_residue, f"post-browser fixture residue remained: {final_cleanup_residue}"
 
 
 def main():

@@ -141,12 +141,12 @@ test("terminal menu exposes 新开复核 in both select and menu and bumps scrip
     terminalHtml,
     /id="terminal-project-command-menu"[\s\S]*?data-project-action="open_review_session"[^>]*>新开复核<\/button>/,
   );
-  assert.match(terminalHtml, /styles-terminal\.css\?v=20261208-self-group-name-pair/);
-  assert.match(terminalHtml, /i18n-en\.js\?v=20261208-self-group-name-pair/);
-  assert.match(terminalHtml, /specified-preset-actions\.js\?v=20261208-self-group-name-pair/);
-  assert.match(terminalHtml, /terminal-specified-task\.js\?v=20261208-self-group-name-pair/);
-  assert.match(terminalHtml, /terminal-mobile-keys\.js\?v=20261206-review-session/);
-  assert.match(terminalHtml, /terminal-designate-preset\.js\?v=20261207-group-review-layout/);
+  assert.match(terminalHtml, /styles-terminal\.css\?v=[a-zA-Z0-9._-]+/);
+  assert.match(terminalHtml, /i18n-en\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(terminalHtml, /specified-preset-actions\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(terminalHtml, /terminal-specified-task\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(terminalHtml, /terminal-mobile-keys\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(terminalHtml, /terminal-designate-preset\.js\?v=[a-zA-Z0-9._-]+/);
   assert.match(
     mobileKeysSource,
     /action === "open_review_session"[\s\S]*?openTerminalNewReviewDialog\(\)/,

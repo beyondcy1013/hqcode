@@ -3604,6 +3604,77 @@ fn terminal_snapshot_extracts_model_key_from_footer() {
 }
 
 #[test]
+fn terminal_snapshot_parses_agy_status_line_context_and_model() {
+    use super::manager::{
+        terminal_codex_idle_prompt_from_snapshot, terminal_snapshot_compact_model_key,
+        terminal_snapshot_context_percent_used,
+    };
+    let agy_full = "› draft input\nAGY | Gemini 4 Neon (Medium) | ctx 42.6% (426k/1M)";
+    assert_eq!(
+        terminal_snapshot_context_percent_used(agy_full.as_bytes(), 20),
+        Some(43)
+    );
+    assert_eq!(
+        terminal_snapshot_compact_model_key(agy_full.as_bytes(), 20).as_deref(),
+        Some("gemini-4-neon")
+    );
+    // AGY statusLine must never be misclassified as a Codex context footer.
+    assert!(!terminal_codex_idle_prompt_from_snapshot(
+        agy_full.as_bytes(),
+        20
+    ));
+
+    let agy_minimal = "AGY | ctx 8%";
+    assert_eq!(
+        terminal_snapshot_context_percent_used(agy_minimal.as_bytes(), 20),
+        Some(8)
+    );
+    assert_eq!(
+        terminal_snapshot_compact_model_key(agy_minimal.as_bytes(), 20),
+        None
+    );
+}
+
+#[test]
+fn terminal_snapshot_parses_agy_usage_indicator_divider() {
+    use super::manager::terminal_snapshot_context_percent_used;
+
+    assert_eq!(
+        terminal_snapshot_context_percent_used(
+            "────────── ctx 420k/1M ──────────".as_bytes(),
+            20
+        ),
+        Some(42)
+    );
+    assert_eq!(
+        terminal_snapshot_context_percent_used(
+            "────────── ctx 25.4k/1M ──────────".as_bytes(),
+            20
+        ),
+        Some(3)
+    );
+    assert_eq!(
+        terminal_snapshot_context_percent_used(
+            "────────── ctx 120k/200k ──────────".as_bytes(),
+            20
+        ),
+        Some(60)
+    );
+
+    let chat_prose = "  - 开启 usageIndicators 后会显示 ctx 420k/1M 来提示上下文";
+    assert_eq!(
+        terminal_snapshot_context_percent_used(chat_prose.as_bytes(), 20),
+        None
+    );
+
+    let both = "────────── ctx 400k/1M ──────────\nAGY | Gemini 4 Neon (Medium) | ctx 43.2% (432k/1M)";
+    assert_eq!(
+        terminal_snapshot_context_percent_used(both.as_bytes(), 20),
+        Some(43)
+    );
+}
+
+#[test]
 fn terminal_compacting_status_ignores_transcript_mentions() {
     // 聊天正文里复述“正在压缩中”不应把终端标成压缩中。
     let transcript = "  - 现场：s10835 页脚 Context 3% used（低于阈值）保持“待查看”未压缩；s18138 Context 84% used 正在压缩中。部署后 20 秒内没有任何自动压缩发送。";

@@ -24,6 +24,7 @@ async def check(browser, width, height):
     delay_close = False
     delay_hide = False
     experience_send_fails = True
+    schedule_fails = False
     page.on("pageerror", lambda error: errors.append(str(error)))
     sessions = [dict(id=f"s{i}", name=f"测试终端 {i}", path="tools/webClx",
                      display_path="/home/codes/tools/webClx", idle=False, connected=True,
@@ -77,7 +78,10 @@ async def check(browser, width, height):
                 sessions = [s for s in sessions if s["id"] != session_id]
                 await route.fulfill(json={"ok": True, "session_id": session_id, "deleted": True})
             elif path == "/api/terminal/scheduled-inputs":
-                await route.fulfill(status=503, body="测试排程失败")
+                if schedule_fails:
+                    await route.fulfill(status=503, body="测试排程失败")
+                else:
+                    await route.fulfill(json={"ok": True, "task": {"id": "exp-task-1"}})
             else:
                 await route.fulfill(json={})
         elif path.endswith("resume-archives"):
@@ -114,17 +118,82 @@ async def check(browser, width, height):
     assert await page.evaluate("state.activeSessionId === 's1' && !state.sessions.find(s => s.id === 's1').hidden")
     mutations.clear()
 
-    # 1. 点击“落盘并结束”：无需对话框，直接发起经验落盘并转入隐藏专区
+    # 1. 点击“落盘并结束”：与“结束”一致，先隐藏并弹出黄色“取消关闭”按钮，5 秒缓冲期内可鼠标或 Ctrl+Alt+Z 撤回且不提交落盘。
     save_btn = page.locator("#save-experience-session")
     await save_btn.click()
     assert not await dialog.is_visible(), "dialog must not open when clicking 落盘并结束"
+    await cancel_close_btn.wait_for(state="visible")
+    assert await cancel_close_btn.get_attribute("data-session-id") == "s1"
+    # Clicking 落盘并结束 can shift the newly revealed 取消关闭 button under the cursor on narrow viewports (:hover transitions to #fcd34d).
+    await page.mouse.move(0, 0)
+    await page.wait_for_function("getComputedStyle(document.getElementById('cancel-close-session')).backgroundColor === 'rgb(251, 191, 36)'")
     await page.wait_for_function("state.sessions.find(s => s.id === 's1').hidden && state.activeSessionId === 's2'")
     assert not sessions[1].get("hidden"), "single hide must preserve partner"
+    assert not any(path == "/api/terminal/scheduled-inputs" for _, path, _ in mutations), "must not schedule before grace expires"
+    # 连续对两个终端点击“落盘并结束”，鼠标“取消关闭”按 LIFO 逐个撤回
+    await save_btn.click()
+    await page.wait_for_function("document.getElementById('cancel-close-session').dataset.sessionId === 's2'")
+    await cancel_close_btn.click()
+    await page.wait_for_function("state.activeSessionId === 's2' && !state.sessions.find(s => s.id === 's2').hidden")
+    assert await cancel_close_btn.get_attribute("data-session-id") == "s1"
+    await cancel_close_btn.click()
+    await page.wait_for_function("state.activeSessionId === 's1' && !state.sessions.find(s => s.id === 's1').hidden")
+    assert not await cancel_close_btn.is_visible()
+    await page.wait_for_timeout(7000)
+    assert not any(path == "/api/terminal/scheduled-inputs" for _, path, _ in mutations), mutations
+    assert not any(path.endswith("/close") for _, path, _ in mutations), mutations
+    mutations.clear()
+
+    # 1b. “落盘并结束”6 秒缓冲期内 Ctrl+Alt+Z 撤回：不得发出 scheduled-inputs 或 close。
+    await save_btn.click()
+    await cancel_close_btn.wait_for(state="visible")
+    await page.wait_for_function("state.activeSessionId === 's2' && state.sessions.find(s => s.id === 's1').hidden")
+    await page.keyboard.press("Control+Alt+z")
+    await page.wait_for_function("state.activeSessionId === 's1' && !state.sessions.find(s => s.id === 's1').hidden")
+    assert not await cancel_close_btn.is_visible()
+    await page.wait_for_timeout(7000)
+    assert not any(path == "/api/terminal/scheduled-inputs" for _, path, _ in mutations), mutations
+    assert not any(path.endswith("/close") for _, path, _ in mutations), mutations
+    mutations.clear()
+
+    # 1c. “落盘并结束”隐藏失败：回滚并隐藏“取消关闭”按钮，不得提交落盘。
+    hide_fails = True
+    await save_btn.click()
+    await page.wait_for_function("statusEl.textContent.includes('测试隐藏失败')")
+    assert await page.evaluate("state.activeSessionId === 's1' && !state.sessions.find(s => s.id === 's1').hidden")
+    assert not await cancel_close_btn.is_visible(), "hide failure clears cancellation button for save-and-close"
+    assert not any(path == "/api/terminal/scheduled-inputs" for _, path, _ in mutations), mutations
+    hide_fails = False
+    mutations.clear()
+
+    # 1d. “落盘并结束”缓冲期到期：按钮消失，发出一次经验落盘排程（失败时仍留在隐藏专区并提示），不发 /close。
+    schedule_fails = True
+    await save_btn.click()
+    await cancel_close_btn.wait_for(state="visible")
+    await page.wait_for_function("state.sessions.find(s => s.id === 's1').hidden && state.activeSessionId === 's2'")
+    assert not any(path == "/api/terminal/scheduled-inputs" for _, path, _ in mutations)
+    await page.wait_for_function("statusEl.textContent.includes('测试排程失败')", timeout=10000)
+    assert not await cancel_close_btn.is_visible(), "expired save-and-close hides cancel button"
     scheduled = [body for _, path, body in mutations if path == "/api/terminal/scheduled-inputs"]
     assert len(scheduled) == 1, scheduled
     assert scheduled[0]["session_id"] == "s1" and scheduled[0]["task_type"] == "agent_message"
     assert scheduled[0]["send_enter"] is True
-    assert not await cancel_close_btn.is_visible(), "experience save has no delayed close to cancel"
+    assert not any(path.endswith("/close") for _, path, _ in mutations), mutations
+    assert await page.evaluate("state.sessions.find(s => s.id === 's1').hidden")
+    schedule_fails = False
+    mutations.clear()
+
+    # 恢复 s1，再验证排程成功路径
+    await page.evaluate("restoreHiddenSession('s1')")
+    await page.wait_for_function("state.activeSessionId === 's1' && !state.sessions.find(s => s.id === 's1').hidden")
+    await save_btn.click()
+    await cancel_close_btn.wait_for(state="visible")
+    await page.wait_for_function("statusEl.textContent.includes('已提交经验落盘任务')", timeout=10000)
+    assert not await cancel_close_btn.is_visible()
+    scheduled = [body for _, path, body in mutations if path == "/api/terminal/scheduled-inputs"]
+    assert len(scheduled) == 1 and scheduled[0]["session_id"] == "s1", scheduled
+    assert not any(path.endswith("/close") for _, path, _ in mutations), mutations
+    mutations.clear()
 
     # 恢复 s1 进行先隐藏再关闭测试
     await page.evaluate("restoreHiddenSession('s1')")

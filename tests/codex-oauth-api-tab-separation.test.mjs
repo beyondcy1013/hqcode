@@ -19,7 +19,7 @@ assert.match(
 );
 assert.match(
   indexHtml,
-  /class="tabs segmented-tabs account-type-tabs"[\s\S]*?data-kind="oauth"[^>]*>Codex_OAuth<\/button>[\s\S]*?data-kind="api"[^>]*>Codex_API<\/button>[\s\S]*?data-kind="agy"[^>]*>AGY<\/button>/,
+  /class="tabs segmented-tabs account-type-tabs"[\s\S]*?data-kind="oauth"[^>]*>Codex OAuth<\/button>[\s\S]*?data-kind="api"[^>]*>Codex API<\/button>[\s\S]*?data-kind="agy"[^>]*>AGY<\/button>/,
   "Codex_OAuth, Codex_API, and AGY should stay as LLM_API sub-tabs",
 );
 assert.doesNotMatch(indexHtml, /<h2>LLM_API 账号<\/h2>/);

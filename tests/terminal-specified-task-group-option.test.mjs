@@ -200,9 +200,9 @@ test("new dialog exposes a self-assembled group with a terminal count", () => {
   assert.match(terminalHtml, /id="terminal-specified-task-role-manager"/);
   assert.match(terminalHtml, /id="terminal-specified-task-role-executor"/);
   assert.match(terminalHtml, /id="terminal-specified-task-role-reviewer"/);
-  assert.match(terminalHtml, /terminal-specified-task\.js\?v=20261208-self-group-name-pair/);
+  assert.match(terminalHtml, /terminal-specified-task\.js\?v=20261213-self-group-member-name/);
   assert.match(terminalHtml, /specified-preset-actions\.js\?v=20261208-self-group-name-pair/);
-  assert.match(terminalHtml, /styles-terminal\.css\?v=20261208-self-group-name-pair/);
+  assert.match(terminalHtml, /styles-terminal\.css\?v=20261213-delivery-6state/);
   assert.match(terminalHtml, /min="2"[\s\S]*?max="8"/);
   assert.match(terminalHtml, /value="2"/);
 
@@ -931,4 +931,79 @@ test("self-assembled launch honors custom createGroupName and enforces 32-char l
   assert.equal(calls.length, 1);
   assert.equal(calls[0].group_name, "重构突击队");
   assert.equal(result.groupName, "重构突击队");
+});
+
+test("self-assembled launch keeps each member auto index instead of reusing the first terminal name", async () => {
+  const renameCalls = [];
+  const sessions = [
+    { id: "s-11", name: "tdxRs_11", path: "tdxRs" },
+    { id: "s-12", name: "tdxRs_12", path: "tdxRs" },
+  ];
+  const activeSessions = new Map(sessions.map((session) => [session.id, { ...session }]));
+  const firstAutoIndex = (name) => {
+    const match = /[_#](\d+)(?=$|[\s_])/.exec(String(name || ""));
+    return match ? Number(match[1]) : null;
+  };
+  let next = 0;
+  const context = loadSpecifiedTask({
+    setTimeout,
+    state: { activeSessionId: "source", currentPath: "tdxRs", sessions: [] },
+    async createSession() {
+      return sessions[next++];
+    },
+    async renameTerminalForTool(sessionId, name) {
+      const candidateIndex = firstAutoIndex(name);
+      const target = activeSessions.get(sessionId);
+      for (const [otherId, other] of activeSessions.entries()) {
+        if (otherId === sessionId || other.path !== target.path) {
+          continue;
+        }
+        if (candidateIndex !== null && firstAutoIndex(other.name) === candidateIndex) {
+          throw new Error(`修改会话名称失败：名称 \`${name}\` 的自动编号已被 \`${other.name}\` 占用，请使用其他编号。`);
+        }
+      }
+      const updated = { ...target, name };
+      activeSessions.set(sessionId, updated);
+      renameCalls.push(["rename", sessionId, name]);
+      return updated;
+    },
+    async requestJson() {
+      return { ok: true };
+    },
+    async loadSessions() {},
+    async sendTerminalAutoTypedInput() {
+      return true;
+    },
+  });
+
+  await context.launchTerminalSpecifiedPreset("tdxRs", {
+    runCommand: "codex '主任务'",
+    memberRunCommand: "codex",
+    terminalName: "tdxRs_11_针对「tdxRs_19_慷慨度」的复核",
+    terminalNameSuffix: "针对「tdxRs_19_慷慨度」的复核",
+    createGroup: true,
+    createGroupCount: 2,
+  });
+
+  assert.deepEqual(renameCalls, [
+    ["rename", "s-11", "tdxRs_11_针对「tdxRs_19_慷慨度」的复核_管理者_1"],
+    ["rename", "s-12", "tdxRs_12_针对「tdxRs_19_慷慨度」的复核_执行者_2"],
+  ]);
+
+  next = 0;
+  renameCalls.length = 0;
+  activeSessions.set("s-11", { ...sessions[0] });
+  activeSessions.set("s-12", { ...sessions[1] });
+
+  await context.launchTerminalSpecifiedPreset("tdxRs", {
+    runCommand: "codex '主任务'",
+    memberRunCommand: "codex",
+    createGroup: true,
+    createGroupCount: 2,
+  });
+
+  assert.deepEqual(renameCalls, [
+    ["rename", "s-11", "tdxRs_11_管理者_1"],
+    ["rename", "s-12", "tdxRs_12_执行者_2"],
+  ]);
 });

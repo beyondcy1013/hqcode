@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.10.25 (2026-12-13)
+
+- Added unified scheduled account warmup across `Codex OAuth`, `AGY`, and `API` presets, including a weekly-0% refresh-before-warmup strategy in the scheduler and task UI.
+- Enhanced AGY account import & compaction: supports raw `refresh_token`, automatic 2FA note extraction, OAuth email resolution, noisy/nested JSON parsing, recent workspace JSON auto-detection, and AGY status bar context-usage auto-compaction parsing.
+- Improved experience-save session close UX with a unified 6-second countdown cancel-close button and message revocation on undo.
+- Hardened runtime reliability: target-terminal freeze & strict `ok === true` anti-replay protection for slash commands, UTC+8 weekday peak-hour detection for GLM/DeepSeek, and self-organized group member auto-numbering fix.
+- Backported CI/non-root fixes (`runuser` gated on Linux root, writable cache fallback in `scripts/prepare-source-release-dir.sh`), added `--version` and alphabetical `Cargo.lock` sorting to `scripts/sync-to-hqcode.py`, and reached 100% HTML i18n coverage (`1472/1472`).
+
 ## v1.10.24 (2026-12-13)
 
 - Upgraded HQCode to the single-source 7-crate workspace architecture (`api_catalog_core`, `auth_core`, `codex_proxy_core`, `i18n_core`, `runtime_paths_core`, `settings_core`, `terminal_core`) with compile-time `hqcode-brand` isolation (`19900`, `hqcode_session`, `hqcode_*` tmux/systemd isolation, and `HQCODE_*` env defaults).

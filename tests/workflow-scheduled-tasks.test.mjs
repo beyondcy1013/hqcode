@@ -97,3 +97,33 @@ test("AGY quota refresh surfaces weekly activation toast notifications", () => {
   assert.match(specifiedTaskJs, /notifyTerminalAgyWeeklyActivations\(weeklyActivation\)/);
   assert.match(specifiedTaskJs, /notifyTerminalAgyWeeklyActivations\(task\?\.weekly_activations\)/);
 });
+
+test("index.html, terminal.html, app-unified-tasks.js, and workflow_scheduler.rs unify account warmup schedules", () => {
+  for (const html of [indexHtml, terminalHtml]) {
+    assert.match(html, /<option value="account-warmup">账号定时预热<\/option>/);
+    for (const id of [
+      "unified-task-warmup-name",
+      "unified-task-warmup-kind",
+      "unified-task-warmup-scope",
+      "unified-task-warmup-accounts-box",
+      "unified-task-warmup-prompt",
+      "unified-task-warmup-schedule-type",
+      "unified-task-warmup-time",
+      "unified-task-warmup-weekdays",
+      "unified-task-warmup-interval",
+      "unified-task-warmup-enabled",
+    ]) {
+      assert.match(html, new RegExp(`id="${id}"`), `missing #${id}`);
+    }
+  }
+  assert.match(indexHtml, /id="account-warmup-schedule-btn"/);
+  assert.match(unifiedTasksJs, /"account-warmup":\s*"账号预热"/);
+  assert.match(unifiedTasksJs, /task\.task_kind === "account_warmup"/);
+  assert.match(unifiedTasksJs, /task_kind:\s*"account_warmup"/);
+  assert.match(unifiedTasksJs, /openUnifiedAccountWarmupFromToolbar/);
+  assert.match(workflowSchedulerRs, /AccountWarmup/);
+  assert.match(workflowSchedulerRs, /pub warmup_kind:\s*String/);
+  assert.match(workflowSchedulerRs, /pub warmup_account_ids:\s*Vec<String>/);
+  assert.match(workflowSchedulerRs, /run_codex_oauth_warmup_step/);
+  assert.match(workflowSchedulerRs, /run_agy_warmup_step/);
+});

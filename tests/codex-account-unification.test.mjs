@@ -55,8 +55,8 @@ assert.match(
 );
 assert.doesNotMatch(indexHtml, /id="codex-account-mobile-list"/);
 assert.doesNotMatch(indexHtml, /id="tab-auth"/);
-assert.match(indexHtml, /data-kind="oauth"[^>]*>Codex_OAuth<\/button>/);
-assert.match(indexHtml, /data-kind="api"[^>]*>Codex_API<\/button>/);
+assert.match(indexHtml, /data-kind="oauth"[^>]*>Codex OAuth<\/button>/);
+assert.match(indexHtml, /data-kind="api"[^>]*>Codex API<\/button>/);
 assert.doesNotMatch(indexHtml, />\s*(?:统一账号|LLM_API 账号)\s*</);
 assert.match(
   indexHtml,
@@ -83,8 +83,8 @@ assert.match(
 );
 assert.match(
   accountManager,
-  /const actionItems = \[\s*\{\s*label: "切换到此账号",\s*disabled: Boolean\(account\.active\)/,
-  "every account kind, including CodeBuddy/Devin, must expose a switch entry in the row menu",
+  /const actionItems =[\s\S]*?label:\s*account\.active\s*\?\s*"重新切换到此账号"[\s\S]*?"切换到此账号"[\s\S]*?handler:\s*\(\) => applyAccount\(account\)/,
+  "every account kind, including CodeBuddy/Devin CLI, must expose a switch entry in the row menu",
 );
 assert.match(
   accountManager,

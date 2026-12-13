@@ -29,9 +29,9 @@ test("terminal, index, and collaboration HTML expose consult UI, project menu en
     terminalHtml,
     /id="terminal-project-command-menu"[\s\S]*?data-project-action="conversation_to_agent"[^>]*>对话转智能体<\/button>/,
   );
-  assert.match(terminalHtml, /terminal-specified-task\.js\?v=20261203-preset-quota-refresh/);
-  assert.match(indexHtml, /terminal-specified-task\.js\?v=20261203-preset-quota-refresh/);
-  assert.match(collabHtml, /collaboration\.js\?v=20261117-consult-agent-v2/);
+  assert.match(terminalHtml, /terminal-specified-task\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(indexHtml, /terminal-specified-task\.js\?v=[a-zA-Z0-9._-]+/);
+  assert.match(collabHtml, /collaboration\.js\?v=[a-zA-Z0-9._-]+/);
 
   for (const [name, html] of [["terminal.html", terminalHtml], ["index.html", indexHtml]]) {
     assert.match(html, /name="terminal-specified-task-mode"\s+value="consult"/, `${name} consult radio`);

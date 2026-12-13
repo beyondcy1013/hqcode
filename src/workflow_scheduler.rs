@@ -55,6 +55,7 @@ pub enum WorkflowTaskKind {
     Workflow,
     CodexExec,
     AgyActivateAccount,
+    AccountWarmup,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,6 +100,10 @@ pub struct WorkflowSchedule {
     #[serde(default)]
     pub auto_managed: bool,
     #[serde(default)]
+    pub warmup_kind: String,
+    #[serde(default)]
+    pub warmup_account_ids: Vec<String>,
+    #[serde(default)]
     pub prompt: String,
     #[serde(default)]
     pub cwd: String,
@@ -141,6 +146,8 @@ pub struct WorkflowScheduleInfo {
     pub agy_account_id: String,
     pub agy_account_name: String,
     pub auto_managed: bool,
+    pub warmup_kind: String,
+    pub warmup_account_ids: Vec<String>,
     pub prompt: String,
     pub cwd: String,
     pub schedule_type: String,
@@ -184,6 +191,10 @@ pub struct WorkflowScheduleRequest {
     #[serde(default)]
     pub preset_id: String,
     #[serde(default)]
+    pub warmup_kind: String,
+    #[serde(default)]
+    pub warmup_account_ids: Vec<String>,
+    #[serde(default)]
     pub prompt: String,
     #[serde(default)]
     pub cwd: String,
@@ -203,6 +214,8 @@ pub struct WorkflowScheduleUpdateRequest {
     pub name: Option<String>,
     pub workflow_id: Option<String>,
     pub preset_id: Option<String>,
+    pub warmup_kind: Option<String>,
+    pub warmup_account_ids: Option<Vec<String>>,
     pub prompt: Option<String>,
     pub cwd: Option<String>,
     pub schedule_type: Option<String>,
@@ -405,6 +418,18 @@ impl WorkflowScheduler {
                     res
                 }
             }
+            WorkflowTaskKind::AccountWarmup => {
+                run_account_warmup_step(
+                    state,
+                    &self.codex_exec_lock,
+                    &self.agy_activate_lock,
+                    &schedule.warmup_kind,
+                    &schedule.warmup_account_ids,
+                    &schedule.cwd,
+                    &schedule.prompt,
+                )
+                .await
+            }
         };
         let duration_ms = started.elapsed().as_millis() as u64;
         let record = match outcome {
@@ -509,6 +534,8 @@ impl WorkflowScheduler {
             agy_account_id: String::new(),
             agy_account_name: String::new(),
             auto_managed: false,
+            warmup_kind: req.warmup_kind.trim().to_string(),
+            warmup_account_ids: normalize_warmup_account_ids(&req.warmup_account_ids),
             prompt: normalized_prompt,
             cwd: req.cwd.trim().to_string(),
             schedule_type: sched_type,
@@ -622,6 +649,37 @@ impl WorkflowScheduler {
             WorkflowTaskKind::AgyActivateAccount => {
                 if let Some(prompt) = req.prompt {
                     schedule.prompt = normalize_prompt(&prompt);
+                }
+            }
+            WorkflowTaskKind::AccountWarmup => {
+                if let Some(ref warmup_kind) = req.warmup_kind {
+                    let trimmed = warmup_kind.trim();
+                    if !trimmed.is_empty() {
+                        let normalized_kind = parse_warmup_kind(trimmed)
+                            .map_err(|msg| anyhow::anyhow!(msg))?;
+                        schedule.warmup_kind = normalized_kind.to_string();
+                    }
+                }
+                if let Some(ref account_ids) = req.warmup_account_ids {
+                    let normalized_ids = normalize_warmup_account_ids(account_ids);
+                    if schedule.warmup_kind == "api" && normalized_ids.is_empty() {
+                        anyhow::bail!("API 预设预热至少选择一个启用的 API 预设");
+                    }
+                    if let Some(ref ids) = Some(normalized_ids) {
+                        if schedule.warmup_kind == "api" {
+                            for pid in ids {
+                                find_enabled_api_preset(presets, pid)
+                                    .map_err(|msg| anyhow::anyhow!(msg))?;
+                            }
+                        }
+                        schedule.warmup_account_ids = ids.clone();
+                    }
+                }
+                if let Some(prompt) = req.prompt {
+                    schedule.prompt = normalize_prompt(&prompt);
+                }
+                if let Some(cwd) = req.cwd {
+                    schedule.cwd = cwd.trim().to_string();
                 }
             }
         }
@@ -781,6 +839,8 @@ impl WorkflowScheduler {
                             agy_account_id: trimmed_id.to_string(),
                             agy_account_name: display_name.clone(),
                             auto_managed: true,
+                            warmup_kind: String::new(),
+                            warmup_account_ids: Vec::new(),
                             prompt: "回复OK".to_string(),
                             cwd: String::new(),
                             schedule_type: WorkflowScheduleType::Once,
@@ -869,7 +929,7 @@ async fn list_workflow_schedules(State(state): State<AppState>) -> Json<Value> {
 
 async fn create_workflow_schedule(
     State(state): State<AppState>,
-    Json(payload): Json<WorkflowScheduleRequest>,
+    Json(mut payload): Json<WorkflowScheduleRequest>,
 ) -> ApiResult<Json<Value>> {
     let entries = state.workspace_settings.terminal_tool_entries();
     let presets = state.auth_manager.api_presets_snapshot();
@@ -892,6 +952,15 @@ async fn create_workflow_schedule(
                 "AGY 单账号定时激活任务由额度刷新自动管理，不能手动新建",
             ));
         }
+        WorkflowTaskKind::AccountWarmup => {
+            let kind = parse_warmup_kind(&payload.warmup_kind).map_err(AppError::bad_request)?;
+            let (normalized_ids, summary_name) =
+                validate_warmup_targets(&state, kind, &payload.warmup_account_ids, &presets)
+                    .map_err(AppError::bad_request)?;
+            payload.warmup_kind = kind.to_string();
+            payload.warmup_account_ids = normalized_ids;
+            (String::new(), summary_name)
+        }
     };
     let schedule = state
         .workflow_scheduler
@@ -908,10 +977,24 @@ async fn create_workflow_schedule(
 async fn update_workflow_schedule(
     State(state): State<AppState>,
     AxumPath(schedule_id): AxumPath<String>,
-    Json(payload): Json<WorkflowScheduleUpdateRequest>,
+    Json(mut payload): Json<WorkflowScheduleUpdateRequest>,
 ) -> ApiResult<Json<Value>> {
     let entries = state.workspace_settings.terminal_tool_entries();
     let presets = state.auth_manager.api_presets_snapshot();
+    if let Some(existing) = state.workflow_scheduler.get(&schedule_id) {
+        if existing.task_kind == WorkflowTaskKind::AccountWarmup {
+            let target_kind = match payload.warmup_kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => parse_warmup_kind(raw).map_err(AppError::bad_request)?,
+                None => existing.warmup_kind.as_str(),
+            };
+            if let Some(ref raw_ids) = payload.warmup_account_ids {
+                let (normalized_ids, _) =
+                    validate_warmup_targets(&state, target_kind, raw_ids, &presets)
+                        .map_err(AppError::bad_request)?;
+                payload.warmup_account_ids = Some(normalized_ids);
+            }
+        }
+    }
     let schedule = state
         .workflow_scheduler
         .update(&schedule_id, payload, &entries, &presets)
@@ -973,6 +1056,12 @@ async fn run_workflow_schedule_now(
             if !state.agy_manager.has_enabled_account(&schedule.agy_account_id) {
                 return Err(AppError::bad_request("目标 AGY 账号不存在或已禁用"));
             }
+        }
+        WorkflowTaskKind::AccountWarmup => {
+            let presets = state.auth_manager.api_presets_snapshot();
+            let kind = parse_warmup_kind(&schedule.warmup_kind).map_err(AppError::bad_request)?;
+            validate_warmup_targets(&state, kind, &schedule.warmup_account_ids, &presets)
+                .map_err(AppError::bad_request)?;
         }
     }
     if !state.workflow_scheduler.try_mark_in_flight(&schedule.id) {
@@ -1226,13 +1315,7 @@ async fn execute_workflow_actions(
                 summaries.push(summary);
             }
             BackendWorkflowAction::ActivateAgyTimers { prompt } => {
-                let summary = run_activate_agy_timers_step(
-                    &state.agy_manager,
-                    agy_activate_lock,
-                    None,
-                    prompt,
-                )
-                .await?;
+                let summary = run_agy_warmup_step(state, agy_activate_lock, &[], prompt).await?;
                 summaries.push(summary);
             }
         }
@@ -1290,6 +1373,14 @@ async fn run_activate_agy_timers_step(
     prompt: &str,
 ) -> std::result::Result<String, String> {
     let _guard = agy_activate_lock.lock().await;
+    run_activate_agy_timers_locked(agy_manager, account_ids, prompt).await
+}
+
+async fn run_activate_agy_timers_locked(
+    agy_manager: &crate::agy::Manager,
+    account_ids: Option<Vec<String>>,
+    prompt: &str,
+) -> std::result::Result<String, String> {
     let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(120);
     let start_res = loop {
         let res = agy_manager.start_activate_timers(
@@ -1363,6 +1454,332 @@ async fn run_activate_agy_timers_step(
     }
 }
 
+fn weekly_percentage_is_exhausted(pct: Option<u64>) -> bool {
+    pct == Some(0)
+}
+
+fn weekly_fraction_is_exhausted(frac: Option<f64>) -> bool {
+    frac.is_some_and(|v| v.is_finite() && v <= 0.0001)
+}
+
+async fn run_codex_oauth_prompt_once(
+    state: &AppState,
+    cwd: &str,
+    prompt: &str,
+) -> std::result::Result<String, String> {
+    let user = state
+        .workspace_settings
+        .terminal_user_profile()
+        .map_err(|error| format!("终端用户无效: {error}"))?;
+    let current_user = crate::runtime_paths::resolve_current_user_profile();
+    let codex = crate::auth::resolve_codex_executable(&crate::auth::codex_command_path_for_user(&user));
+    let resolved_cwd = if cwd.trim().is_empty() {
+        state.workspace_root().display().to_string()
+    } else {
+        cwd.trim().to_string()
+    };
+    let normalized_prompt = normalize_prompt(prompt);
+    let mut command = if current_user
+        .as_ref()
+        .is_some_and(|current| current.uid == user.uid)
+    {
+        tokio::process::Command::new(&codex)
+    } else {
+        #[cfg(unix)]
+        {
+            let mut cmd = tokio::process::Command::new("runuser");
+            cmd.arg("-u").arg(&user.name).arg("--").arg(&codex);
+            cmd
+        }
+        #[cfg(not(unix))]
+        {
+            return Err("当前平台不支持以其他终端用户执行 Codex 任务".to_string());
+        }
+    };
+    command
+        .arg("exec")
+        .arg("--ephemeral")
+        .arg("--skip-git-repo-check")
+        .arg("--color")
+        .arg("never")
+        .arg("--cd")
+        .arg(&resolved_cwd)
+        .arg(&normalized_prompt)
+        .current_dir(&resolved_cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let child = command
+        .spawn()
+        .map_err(|err| format!("启动 codex exec 失败: {err}"))?;
+    let output = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
+        .await
+        .map_err(|_| "codex exec 预热超时（>60 秒）".to_string())?
+        .map_err(|err| format!("等待 codex exec 结束失败: {err}"))?;
+    if output.status.success() {
+        let reply = preview_text(&String::from_utf8_lossy(&output.stdout), 60);
+        Ok(if reply.is_empty() {
+            "OK".to_string()
+        } else {
+            reply
+        })
+    } else {
+        let stderr = preview_text(&String::from_utf8_lossy(&output.stderr), 120);
+        let stdout = preview_text(&String::from_utf8_lossy(&output.stdout), 120);
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        if detail.is_empty() {
+            Err(format!("codex exec 退出码 {:?}", output.status.code()))
+        } else {
+            Err(detail)
+        }
+    }
+}
+
+async fn run_codex_oauth_warmup_step(
+    state: &AppState,
+    codex_exec_lock: &tokio::sync::Mutex<()>,
+    account_ids: &[String],
+    cwd: &str,
+    prompt: &str,
+) -> std::result::Result<String, String> {
+    let _guard = codex_exec_lock.lock().await;
+    let resolved_cwd = if cwd.trim().is_empty() {
+        state.workspace_root().display().to_string()
+    } else {
+        cwd.trim().to_string()
+    };
+    let all_presets = state.auth_manager.auth_presets_snapshot();
+    let targets: Vec<_> = if account_ids.is_empty() {
+        all_presets.into_iter().filter(|p| !p.disabled).collect()
+    } else {
+        let mut selected = Vec::new();
+        for id in account_ids {
+            if let Some(p) = all_presets.iter().find(|p| p.id == *id && !p.disabled) {
+                selected.push(p.clone());
+            }
+        }
+        selected
+    };
+    if targets.is_empty() {
+        return Err("没有可用的 Codex OAuth 账号".to_string());
+    }
+
+    let mut live_snapshot: Option<crate::auth::LiveCodexPresetSnapshot> = None;
+    let mut succeeded = 0usize;
+    let mut skipped_exhausted = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+
+    for preset in &targets {
+        let label = if !preset.name.trim().is_empty() {
+            preset.name.trim()
+        } else {
+            preset.id.as_str()
+        };
+        if weekly_percentage_is_exhausted(preset.details.weekly_percentage) {
+            match crate::auth::refresh_auth_preset_quota_internal(state, &preset.id).await {
+                Ok(refreshed) => {
+                    if weekly_percentage_is_exhausted(refreshed.details.weekly_percentage) {
+                        skipped_exhausted += 1;
+                        continue;
+                    }
+                }
+                Err(err) => {
+                    failures.push(format!("{label}：刷新额度失败 ({})", err.message));
+                    continue;
+                }
+            }
+        }
+
+        if live_snapshot.is_none() {
+            match crate::auth::snapshot_live_codex_preset(state).await {
+                Ok(snap) => live_snapshot = Some(snap),
+                Err(err) => {
+                    failures.push(format!("读取原 Codex 配置失败 ({})", err.message));
+                    break;
+                }
+            }
+        }
+
+        if let Err(err) =
+            crate::auth::apply_auth_preset_for_run(state, &preset.id, &resolved_cwd).await
+        {
+            failures.push(format!("{label}：切换账号失败 ({})", err.message));
+            continue;
+        }
+
+        match run_codex_oauth_prompt_once(state, &resolved_cwd, prompt).await {
+            Ok(_) => {
+                succeeded += 1;
+                let _ = crate::auth::refresh_auth_preset_quota_internal(state, &preset.id).await;
+            }
+            Err(err) => {
+                failures.push(format!("{label}：{err}"));
+            }
+        }
+    }
+
+    let mut restore_err_note = String::new();
+    if let Some(snap) = live_snapshot.as_ref() {
+        if let Err(err) = crate::auth::restore_live_codex_preset(state, snap, &resolved_cwd).await {
+            restore_err_note = format!("；恢复原配置失败: {}", err.message);
+        }
+    }
+
+    let total = targets.len();
+    if !failures.is_empty() || !restore_err_note.is_empty() {
+        let preview = failures.iter().take(3).cloned().collect::<Vec<_>>().join("；");
+        let suffix = if preview.is_empty() {
+            String::new()
+        } else {
+            format!("（{preview}）")
+        };
+        Err(format!(
+            "Codex OAuth 预热部分失败：成功 {succeeded}/{total}，周限为 0 跳过 {skipped_exhausted}，失败 {}{}{restore_err_note}",
+            failures.len(),
+            suffix
+        ))
+    } else if skipped_exhausted > 0 {
+        Ok(format!(
+            "Codex OAuth 预热完成：成功 {succeeded}/{total}，周限仍为 0% 已刷新并跳过 {skipped_exhausted}"
+        ))
+    } else {
+        Ok(format!("已预热 {succeeded}/{total} 个 Codex OAuth 账号"))
+    }
+}
+
+async fn run_agy_warmup_step(
+    state: &AppState,
+    agy_activate_lock: &tokio::sync::Mutex<()>,
+    account_ids: &[String],
+    prompt: &str,
+) -> std::result::Result<String, String> {
+    let _guard = agy_activate_lock.lock().await;
+    let filter = (!account_ids.is_empty()).then_some(account_ids);
+    let targets = state.agy_manager.enabled_account_snapshots(filter);
+    if targets.is_empty() {
+        return Err("没有可用的 AGY 账号".to_string());
+    }
+
+    let mut ready_ids = Vec::new();
+    let mut skipped_exhausted = 0usize;
+    let mut refresh_errors: Vec<String> = Vec::new();
+
+    for acc in &targets {
+        let cached_frac = crate::agy::extract_weekly_remaining_fraction(&acc.quota_cache);
+        if weekly_fraction_is_exhausted(cached_frac) {
+            let res = state.agy_manager.quota_detached(&acc.id).await;
+            if res.get("ok").and_then(Value::as_bool) != Some(true) {
+                let err_msg = res
+                    .get("error")
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .or_else(|| v.get("message").and_then(Value::as_str).map(str::to_string))
+                    })
+                    .unwrap_or_else(|| "额度刷新失败".to_string());
+                refresh_errors.push(format!("{}：{}", acc.name, err_msg));
+                continue;
+            }
+            let fresh_frac = crate::agy::extract_weekly_remaining_fraction(&res);
+            if weekly_fraction_is_exhausted(fresh_frac) {
+                skipped_exhausted += 1;
+                continue;
+            }
+        }
+        ready_ids.push(acc.id.clone());
+    }
+
+    if ready_ids.is_empty() {
+        if refresh_errors.is_empty() {
+            return Ok(format!(
+                "全部 {skipped_exhausted} 个 AGY 账号周限仍为 0%，已刷新额度并跳过预热"
+            ));
+        }
+        let preview = refresh_errors
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("；");
+        return Err(format!(
+            "AGY 预热无可激活账号：周限为 0 跳过 {skipped_exhausted}，刷新失败 {}（{preview}）",
+            refresh_errors.len()
+        ));
+    }
+
+    let activate_res =
+        run_activate_agy_timers_locked(&state.agy_manager, Some(ready_ids), prompt).await;
+    match activate_res {
+        Ok(msg) => {
+            if skipped_exhausted == 0 && refresh_errors.is_empty() {
+                Ok(msg)
+            } else if refresh_errors.is_empty() {
+                Ok(format!("{msg}；周限仍为 0% 已刷新并跳过 {skipped_exhausted} 个"))
+            } else {
+                let preview = refresh_errors
+                    .iter()
+                    .take(2)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("；");
+                Err(format!(
+                    "{msg}；周限为 0 跳过 {skipped_exhausted} 个，刷新失败 {} 个（{preview}）",
+                    refresh_errors.len()
+                ))
+            }
+        }
+        Err(err) => {
+            if skipped_exhausted > 0 {
+                Err(format!("{err}；另已跳过周限为 0% 的 {skipped_exhausted} 个账号"))
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+async fn run_account_warmup_step(
+    state: &AppState,
+    codex_exec_lock: &tokio::sync::Mutex<()>,
+    agy_activate_lock: &tokio::sync::Mutex<()>,
+    warmup_kind: &str,
+    account_ids: &[String],
+    cwd: &str,
+    prompt: &str,
+) -> std::result::Result<String, String> {
+    match warmup_kind.trim() {
+        "codex_oauth" => {
+            run_codex_oauth_warmup_step(state, codex_exec_lock, account_ids, cwd, prompt).await
+        }
+        "agy" => run_agy_warmup_step(state, agy_activate_lock, account_ids, prompt).await,
+        "api" => {
+            if account_ids.is_empty() {
+                return Err("API 预设预热缺少目标预设".to_string());
+            }
+            let mut succeeded = 0usize;
+            let mut failures: Vec<String> = Vec::new();
+            for pid in account_ids {
+                match run_codex_exec_step(state, codex_exec_lock, pid, cwd, prompt).await {
+                    Ok(_) => succeeded += 1,
+                    Err(err) => failures.push(format!("{pid}：{err}")),
+                }
+            }
+            let total = account_ids.len();
+            if failures.is_empty() {
+                Ok(format!("已预热 {succeeded}/{total} 个 API 预设"))
+            } else {
+                Err(format!(
+                    "API 预设预热失败 {}/{total}（{}）",
+                    failures.len(),
+                    failures.iter().take(3).cloned().collect::<Vec<_>>().join("；")
+                ))
+            }
+        }
+        other => Err(format!("不支持的账号预热类型: {other}")),
+    }
+}
+
 fn normalize_prompt(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1398,6 +1815,7 @@ fn schedule_to_info(
             WorkflowTaskKind::Workflow => "workflow".to_string(),
             WorkflowTaskKind::CodexExec => "codex_exec".to_string(),
             WorkflowTaskKind::AgyActivateAccount => "agy_activate_account".to_string(),
+            WorkflowTaskKind::AccountWarmup => "account_warmup".to_string(),
         },
         workflow_id: schedule.workflow_id.clone(),
         workflow_label: live_workflow_label.to_string(),
@@ -1406,6 +1824,8 @@ fn schedule_to_info(
         agy_account_id: schedule.agy_account_id.clone(),
         agy_account_name: schedule.agy_account_name.clone(),
         auto_managed: schedule.auto_managed,
+        warmup_kind: schedule.warmup_kind.clone(),
+        warmup_account_ids: schedule.warmup_account_ids.clone(),
         prompt: schedule.prompt.clone(),
         cwd: schedule.cwd.clone(),
         schedule_type: match schedule.schedule_type {
@@ -1489,9 +1909,94 @@ fn parse_task_kind(raw: &str) -> std::result::Result<WorkflowTaskKind, String> {
         "agy_activate_account" | "agy-activate-account" => {
             Ok(WorkflowTaskKind::AgyActivateAccount)
         }
+        "account_warmup" | "account-warmup" => Ok(WorkflowTaskKind::AccountWarmup),
         other => Err(format!(
-            "不支持的任务子类型 `{other}`，请使用 workflow、codex_exec 或 agy_activate_account"
+            "不支持的任务子类型 `{other}`，请使用 workflow、codex_exec、account_warmup 或 agy_activate_account"
         )),
+    }
+}
+
+fn parse_warmup_kind(raw: &str) -> std::result::Result<&'static str, String> {
+    match raw.trim().to_lowercase().as_str() {
+        "codex_oauth" | "codex-oauth" | "oauth" => Ok("codex_oauth"),
+        "agy" => Ok("agy"),
+        "api" => Ok("api"),
+        other => Err(format!(
+            "不支持的预热账号类型 `{other}`，请使用 codex_oauth、agy 或 api"
+        )),
+    }
+}
+
+fn normalize_warmup_account_ids(ids: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn validate_warmup_targets(
+    state: &AppState,
+    warmup_kind: &str,
+    account_ids: &[String],
+    api_presets: &[StoredApiPreset],
+) -> std::result::Result<(Vec<String>, String), String> {
+    let normalized_ids = normalize_warmup_account_ids(account_ids);
+    match warmup_kind {
+        "codex_oauth" => {
+            let auth_presets = state.auth_manager.auth_presets_snapshot();
+            if normalized_ids.is_empty() {
+                if !auth_presets.iter().any(|p| !p.disabled) {
+                    return Err("没有已启用的 Codex OAuth 账号".to_string());
+                }
+                Ok((normalized_ids, "全部启用 Codex OAuth".to_string()))
+            } else {
+                let mut names = Vec::new();
+                for id in &normalized_ids {
+                    let Some(found) = auth_presets.iter().find(|p| p.id == *id && !p.disabled) else {
+                        return Err(format!("Codex OAuth 账号 `{id}` 不存在或已禁用"));
+                    };
+                    names.push(if !found.name.trim().is_empty() {
+                        found.name.trim().to_string()
+                    } else {
+                        found.id.clone()
+                    });
+                }
+                Ok((normalized_ids, names.join("、")))
+            }
+        }
+        "agy" => {
+            if normalized_ids.is_empty() {
+                let all = state.agy_manager.enabled_account_snapshots(None);
+                if all.is_empty() {
+                    return Err("没有已启用的 AGY 账号".to_string());
+                }
+                Ok((normalized_ids, "全部启用 AGY".to_string()))
+            } else {
+                let matched = state.agy_manager.enabled_account_snapshots(Some(&normalized_ids));
+                if matched.len() != normalized_ids.len() {
+                    return Err("所选 AGY 账号中包含不存在或已禁用的账号".to_string());
+                }
+                let names: Vec<String> = matched.into_iter().map(|a| a.name).collect();
+                Ok((normalized_ids, names.join("、")))
+            }
+        }
+        "api" => {
+            if normalized_ids.is_empty() {
+                return Err("API 预设预热至少选择一个启用的 API 预设".to_string());
+            }
+            let mut names = Vec::new();
+            for id in &normalized_ids {
+                let preset = find_enabled_api_preset(api_presets, id)?;
+                names.push(preset.name.clone());
+            }
+            Ok((normalized_ids, names.join("、")))
+        }
+        other => Err(format!("不支持的预热账号类型 `{other}`")),
     }
 }
 
@@ -1523,6 +2028,12 @@ fn validate_request(req: &WorkflowScheduleRequest) -> Result<(WorkflowTaskKind, 
         }
         WorkflowTaskKind::AgyActivateAccount => {
             anyhow::bail!("AGY 单账号定时激活任务由额度刷新自动管理，不能手动新建");
+        }
+        WorkflowTaskKind::AccountWarmup => {
+            let kind = parse_warmup_kind(&req.warmup_kind).map_err(|msg| anyhow::anyhow!(msg))?;
+            if kind == "api" && normalize_warmup_account_ids(&req.warmup_account_ids).is_empty() {
+                anyhow::bail!("API 预设预热至少选择一个启用的 API 预设");
+            }
         }
     }
     let sched_type = parse_schedule_type(&req.schedule_type)
@@ -1872,6 +2383,8 @@ mod tests {
                     task_kind: "workflow".to_string(),
                     workflow_id: "activate_agy_timers_workflow".to_string(),
                     preset_id: String::new(),
+                    warmup_kind: String::new(),
+                    warmup_account_ids: Vec::new(),
                     prompt: String::new(),
                     cwd: String::new(),
                     schedule_type: "daily".to_string(),
@@ -1896,6 +2409,8 @@ mod tests {
                     name: None,
                     workflow_id: None,
                     preset_id: None,
+                    warmup_kind: None,
+                    warmup_account_ids: None,
                     prompt: None,
                     cwd: None,
                     schedule_type: None,
@@ -1938,6 +2453,8 @@ mod tests {
                     task_kind: "codex_exec".to_string(),
                     workflow_id: String::new(),
                     preset_id: "api-1788531741229".to_string(),
+                    warmup_kind: String::new(),
+                    warmup_account_ids: Vec::new(),
                     prompt: "  ".to_string(),
                     cwd: "/home/codes/tools/webClx".to_string(),
                     schedule_type: "daily".to_string(),
@@ -1982,6 +2499,8 @@ mod tests {
             agy_account_id: "acc-1".to_string(),
             agy_account_name: "acc-1@example.com".to_string(),
             auto_managed: true,
+            warmup_kind: String::new(),
+            warmup_account_ids: Vec::new(),
             prompt: "回复OK".to_string(),
             cwd: String::new(),
             schedule_type: WorkflowScheduleType::Once,
@@ -2059,6 +2578,8 @@ mod tests {
                     name: None,
                     workflow_id: None,
                     preset_id: None,
+                    warmup_kind: None,
+                    warmup_account_ids: None,
                     prompt: None,
                     cwd: None,
                     schedule_type: None,
@@ -2111,5 +2632,83 @@ mod tests {
         // Removing the AGY account removes its auto-managed schedule.
         scheduler.remove_agy_weekly_activation("acc-1");
         assert!(scheduler.list(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn account_warmup_crud_validation_and_exhaustion_checks() {
+        let tmp = unique_temp_dir("webclx-account-warmup-test");
+        fs::create_dir_all(&tmp).unwrap();
+        let _cleanup = TempCleanup(tmp.clone());
+        let state_file = tmp.join(".webclx-terminal-sessions.json");
+        let scheduler = WorkflowScheduler::new(&state_file);
+
+        // API warmup requires at least one preset id
+        let api_empty_err = scheduler.create(
+            WorkflowScheduleRequest {
+                name: "API 空预热".to_string(),
+                task_kind: "account_warmup".to_string(),
+                workflow_id: String::new(),
+                preset_id: String::new(),
+                warmup_kind: "api".to_string(),
+                warmup_account_ids: Vec::new(),
+                prompt: String::new(),
+                cwd: String::new(),
+                schedule_type: "daily".to_string(),
+                time: "05:00".to_string(),
+                weekdays: Vec::new(),
+                interval_minutes: 0,
+                enabled: true,
+            },
+            String::new(),
+            String::new(),
+        );
+        assert!(api_empty_err.is_err());
+
+        // Codex OAuth warmup accepts empty warmup_account_ids (all enabled) and deduplicates ids
+        let created = scheduler
+            .create(
+                WorkflowScheduleRequest {
+                    name: "每日 05:00 预热 Codex OAuth".to_string(),
+                    task_kind: "account_warmup".to_string(),
+                    workflow_id: String::new(),
+                    preset_id: String::new(),
+                    warmup_kind: "codex_oauth".to_string(),
+                    warmup_account_ids: vec![
+                        " auth-1 ".to_string(),
+                        "auth-2".to_string(),
+                        "auth-1".to_string(),
+                    ],
+                    prompt: String::new(),
+                    cwd: String::new(),
+                    schedule_type: "daily".to_string(),
+                    time: "05:00".to_string(),
+                    weekdays: Vec::new(),
+                    interval_minutes: 0,
+                    enabled: true,
+                },
+                String::new(),
+                "账号1、账号2".to_string(),
+            )
+            .unwrap();
+        assert_eq!(created.task_kind, "account_warmup");
+        assert_eq!(created.warmup_kind, "codex_oauth");
+        assert_eq!(created.warmup_account_ids, vec!["auth-1", "auth-2"]);
+        assert_eq!(created.schedule_desc, "每天 05:00");
+        assert_eq!(created.prompt, "回复OK");
+
+        let reloaded = WorkflowScheduler::new(&state_file);
+        let list = reloaded.list(&[], &[]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].task_kind, "account_warmup");
+        assert_eq!(list[0].warmup_kind, "codex_oauth");
+        assert_eq!(list[0].warmup_account_ids, vec!["auth-1", "auth-2"]);
+
+        // Weekly exhaustion helper semantics (A2 rule)
+        assert!(weekly_percentage_is_exhausted(Some(0)));
+        assert!(!weekly_percentage_is_exhausted(Some(1)));
+        assert!(!weekly_percentage_is_exhausted(None));
+        assert!(weekly_fraction_is_exhausted(Some(0.0)));
+        assert!(!weekly_fraction_is_exhausted(Some(0.2)));
+        assert!(!weekly_fraction_is_exhausted(None));
     }
 }

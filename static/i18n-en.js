@@ -1612,6 +1612,21 @@
     "重置当前终端 WebSocket 重连退避并立即重连": "Reset WebSocket reconnect backoff and reconnect now",
     "，已恢复原账号": "; previous account restored",
     "，恢复原账号失败": "; failed to restore previous account",
+    "05:00 预热后 10:00 重置 5h 窗口；周限为 0% 时先刷新额度，恢复则预热、仍为 0% 则跳过。": "Warmup at 05:00 resets the 5h window at 10:00; when weekly quota is 0%, refreshes first—warms up if recovered, otherwise skips.",
+    "AGY 账号（Antigravity）": "AGY account (Antigravity)",
+    "API 预设（Codex）": "API preset (Codex)",
+    "Codex OAuth 账号（5h 窗口）": "Codex OAuth account (5h window)",
+    '[{"email":"name@gmail.com","refresh_token":"1//..."}] 或 email----密码----2FA----1//... 或 1//...': '[{"email":"name@gmail.com","refresh_token":"1//..."}] or email----password----2FA----1//... or 1//...',
+    "全部已启用账号": "All enabled accounts",
+    "启用周期预热": "Enable scheduled warmup",
+    "如：每天 05:00 预热 Codex OAuth": "e.g. Warm up Codex OAuth daily at 05:00",
+    "定时预热": "Scheduled warmup",
+    "支持 JSON、email----密码----2FA----1//...（2FA 自动写入备注）、管道符混合投递文本或裸 1//... refresh_token（无邮箱将自动通过 OAuth 解析邮箱）。相同邮箱会更新已有账号。": "Supports JSON, email----password----2FA----1//... (2FA saved to notes), pipe-delimited delivery text, or raw 1//... refresh_token (resolves email via OAuth if omitted). Existing emails are updated.",
+    "目标账号 / 预设": "Target account / preset",
+    "统一配置 Codex OAuth / AGY / API 预设的每日 05:00 定时预热": "Configure daily 05:00 scheduled warmup for Codex OAuth / AGY / API presets",
+    "账号定时预热": "Scheduled account warmup",
+    "账号类型": "Account type",
+    "预热范围": "Warmup scope",
   };
 
   const templates = [
@@ -1841,6 +1856,10 @@
     {
       pattern: /^(.+) 已放入隐藏专区，(\d+) 秒后关闭（按 Ctrl\+Alt\+Z 撤回）…$/,
       replace: (m) => `${m[1]} moved to hidden zone; closing in ${m[2]}s (Ctrl+Alt+Z to undo)...`,
+    },
+    {
+      pattern: /^(.+) 已放入隐藏专区，(\d+) 秒后落盘并关闭（按 Ctrl\+Alt\+Z 撤回）…$/,
+      replace: (m) => `${m[1]} moved to hidden zone; saving learnings and closing in ${m[2]}s (Ctrl+Alt+Z to undo)...`,
     },
     {
       pattern: /^MD 投影降级: (.+)$/,

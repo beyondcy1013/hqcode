@@ -1315,7 +1315,8 @@ fn line_is_compact_completion_status(line: &str) -> bool {
 }
 
 /// 从 Codex/GLM 页脚 `GPT-6.2-Astra xhigh · Context 91% used · Standard`
-/// 提取归一化模型关键词（如 `gpt-6-2-astra`），用于按模型覆盖阈值。
+/// 或 AGY 状态栏 `AGY | Gemini 4 Neon (Medium) | ctx 42.6% (426k/1M)`
+/// 提取归一化模型关键词（如 `gpt-6-2-astra`、`gemini-4-neon`），用于按模型覆盖阈值。
 pub(in crate::terminal) fn terminal_snapshot_compact_model_key(
     snapshot: &[u8],
     line_limit: u32,
@@ -1323,17 +1324,44 @@ pub(in crate::terminal) fn terminal_snapshot_compact_model_key(
     let text = String::from_utf8_lossy(snapshot);
     let tail = terminal_tail_lines(&text, line_limit);
     tail.lines().rev().find_map(|line| {
-        if !line_is_codex_context_footer(line) {
-            return None;
+        if line_is_codex_context_footer(line) {
+            let segment = line.split('·').next()?.trim();
+            return normalize_compact_model_segment(segment);
         }
-        let segment = line.split('·').next()?.trim();
-        let mut words: Vec<&str> = segment.split_whitespace().collect();
-        while words.len() > 1 && words.last().is_some_and(|word| is_model_effort_token(word)) {
-            words.pop();
+        if line_is_agy_status_line(line) {
+            let mut parts = trim_agy_status_prefix(line).split('|');
+            let _prefix = parts.next()?;
+            let model_segment = parts.next()?.trim();
+            let _ctx_segment = parts.next()?;
+            return normalize_compact_model_segment(model_segment);
         }
-        let model = words.join(" ");
-        (!model.is_empty()).then(|| crate::terminal::normalize_auto_compact_model_key(&model))
+        None
     })
+}
+
+fn normalize_compact_model_segment(segment: &str) -> Option<String> {
+    let mut clean_segment = segment.trim();
+    if let Some(inner) = trailing_parenthetical(clean_segment)
+        && !inner.is_empty()
+        && inner.split_whitespace().all(is_model_effort_token)
+    {
+        clean_segment = strip_trailing_parenthetical(clean_segment);
+    }
+    let mut words: Vec<&str> = clean_segment.split_whitespace().collect();
+    while words.len() > 1 && words.last().is_some_and(|word| is_model_effort_token(word)) {
+        words.pop();
+    }
+    let model = words.join(" ");
+    (!model.is_empty()).then(|| crate::terminal::normalize_auto_compact_model_key(&model))
+}
+
+fn trim_agy_status_prefix(line: &str) -> &str {
+    line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃' | '║'))
+}
+
+fn line_is_agy_status_line(line: &str) -> bool {
+    let normalized = trim_agy_status_prefix(line).to_lowercase();
+    normalized.starts_with("agy |") && normalized.contains("| ctx ")
 }
 
 fn is_model_effort_token(token: &str) -> bool {
@@ -1345,8 +1373,9 @@ fn is_model_effort_token(token: &str) -> bool {
 
 /// 从 pane 底部读取“已用上下文百分比”。
 ///
-/// 支持 Codex/GLM 的 `· Context 51% used ·` 与 Claude 的
-/// `Context left until auto-compact: 23%`（后者换算成已用 77%）。
+/// 支持 Codex/GLM 的 `· Context 51% used ·`、Claude 的
+/// `Context left until auto-compact: 23%`（后者换算成已用 77%）、
+/// AGY 状态栏 `AGY | ... | ctx 42.6% (...)` 以及 AGY 提示符分隔线 `ctx 420k/1M`。
 pub(in crate::terminal) fn terminal_snapshot_context_percent_used(
     snapshot: &[u8],
     line_limit: u32,
@@ -1355,8 +1384,75 @@ pub(in crate::terminal) fn terminal_snapshot_context_percent_used(
     let tail = terminal_tail_lines(&text, line_limit);
     tail.lines().rev().find_map(|line| {
         let lower = line.to_lowercase();
-        context_percent_used_in(&lower).or_else(|| context_percent_left_in(&lower))
+        context_percent_used_in(&lower)
+            .or_else(|| context_percent_left_in(&lower))
+            .or_else(|| agy_status_line_context_percent_used_in(&lower))
+            .or_else(|| agy_divider_context_percent_used_in(&lower))
     })
+}
+
+fn agy_status_line_context_percent_used_in(line: &str) -> Option<u32> {
+    let trimmed = trim_agy_status_prefix(line);
+    if !trimmed.starts_with("agy |") {
+        return None;
+    }
+    let (_, rest) = trimmed.split_once("| ctx ")?;
+    let token = rest.split_whitespace().next()?;
+    let value = token.strip_suffix('%')?.parse::<f64>().ok()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    Some(value.round().clamp(0.0, 100.0) as u32)
+}
+
+fn agy_divider_context_percent_used_in(line: &str) -> Option<u32> {
+    let trimmed = line.trim();
+    let has_divider_run =
+        trimmed.contains("──") || trimmed.contains("━━") || trimmed.contains("══");
+    let is_short_standalone = trimmed.starts_with("ctx ")
+        && trimmed.chars().count() <= 40
+        && !trimmed.contains(['。', ',', ';', '，', '；']);
+    if !has_divider_run && !is_short_standalone {
+        return None;
+    }
+    let idx = trimmed.find("ctx ")?;
+    if idx > 0 {
+        let prev = trimmed[..idx].chars().next_back()?;
+        if !prev.is_whitespace() && !matches!(prev, '─' | '━' | '═' | '│' | '┃' | '║' | '|') {
+            return None;
+        }
+    }
+    let after = trimmed[idx + "ctx ".len()..].trim_start();
+    let ratio_token = after
+        .split_whitespace()
+        .next()?
+        .trim_end_matches(|c: char| matches!(c, '─' | '━' | '═' | '│' | '┃' | '║' | '|'));
+    let (used_raw, total_raw) = ratio_token.split_once('/')?;
+    let used = parse_compact_token_count(used_raw)?;
+    let total = parse_compact_token_count(total_raw)?;
+    if total <= 0.0 {
+        return None;
+    }
+    Some(((used / total) * 100.0).round().clamp(0.0, 100.0) as u32)
+}
+
+fn parse_compact_token_count(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (num_str, multiplier) = if let Some(prefix) = trimmed.strip_suffix('k') {
+        (prefix, 1_000.0)
+    } else if let Some(prefix) = trimmed.strip_suffix('m') {
+        (prefix, 1_000_000.0)
+    } else {
+        (trimmed, 1.0)
+    };
+    let value = num_str.parse::<f64>().ok()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    Some(value * multiplier)
 }
 
 fn context_percent_used_in(line: &str) -> Option<u32> {

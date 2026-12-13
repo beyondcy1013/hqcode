@@ -9,6 +9,7 @@ const UNIFIED_TASK_TYPE_LABELS = {
   "preset-test": "预设 API 测试",
   workflow: "工作流",
   "codex-exec": "Codex 无终端",
+  "account-warmup": "账号预热",
   "agy-activate": "AGY 定时激活",
   agent_message: "排队消息",
   message: "排队消息",
@@ -127,6 +128,8 @@ let unifiedTaskState = {
   workdirs: [],
   apiPresets: [],
   claudePresets: [],
+  authPresets: [],
+  agyPresets: [],
   editTaskId: null,
   editTaskSource: null,
   editTaskType: null,
@@ -501,9 +504,11 @@ async function openScheduledTasksDialogWithDraft(draft = {}) {
 }
 
 async function loadUnifiedPresetTargets() {
-  const [apiResult, claudeResult] = await Promise.allSettled([
+  const [apiResult, claudeResult, authResult, agyResult] = await Promise.allSettled([
     requestJson("/api/auth/api-presets"),
     requestJson("/api/auth/claude-presets"),
+    requestJson("/api/auth/presets"),
+    requestJson("/api/agy/presets"),
   ]);
   unifiedTaskState.apiPresets = apiResult.status === "fulfilled"
     ? apiResult.value?.presets || []
@@ -511,9 +516,21 @@ async function loadUnifiedPresetTargets() {
   unifiedTaskState.claudePresets = claudeResult.status === "fulfilled"
     ? claudeResult.value?.presets || []
     : [];
+  unifiedTaskState.authPresets = authResult.status === "fulfilled"
+    ? (Array.isArray(authResult.value) ? authResult.value : authResult.value?.presets || [])
+    : [];
+  unifiedTaskState.agyPresets = agyResult.status === "fulfilled"
+    ? (Array.isArray(agyResult.value) ? agyResult.value : agyResult.value?.presets || [])
+    : [];
   populateUnifiedPresetSelect();
   populateUnifiedCodexPresetSelect();
-  if (apiResult.status === "rejected" || claudeResult.status === "rejected") {
+  populateUnifiedWarmupAccounts();
+  if (
+    apiResult.status === "rejected"
+    || claudeResult.status === "rejected"
+    || authResult.status === "rejected"
+    || agyResult.status === "rejected"
+  ) {
     setUnifiedCreateStatus("部分预设列表读取失败，请刷新后重试。", "warn");
   }
 }
@@ -634,12 +651,92 @@ function unifiedTaskIsCodexExec() {
   return document.getElementById("unified-task-type")?.value === "codex-exec";
 }
 
+function unifiedTaskIsAccountWarmup() {
+  return document.getElementById("unified-task-type")?.value === "account-warmup";
+}
+
+function unifiedWarmupItemsForKind(kind) {
+  if (kind === "codex_oauth") {
+    return (Array.isArray(unifiedTaskState.authPresets) ? unifiedTaskState.authPresets : [])
+      .filter((item) => item && !item.disabled)
+      .map((item) => {
+        const weekly = Number.isFinite(Number(item?.details?.weekly_percentage))
+          ? ` (周:${item.details.weekly_percentage}%)`
+          : "";
+        return { id: String(item.id || ""), label: `${item.name || item.id}${weekly}` };
+      })
+      .filter((item) => item.id);
+  }
+  if (kind === "agy") {
+    return (Array.isArray(unifiedTaskState.agyPresets) ? unifiedTaskState.agyPresets : [])
+      .filter((item) => item && !item.disabled)
+      .map((item) => ({
+        id: String(item.id || ""),
+        label: String(item.name || item.email || item.id),
+      }))
+      .filter((item) => item.id);
+  }
+  return (Array.isArray(unifiedTaskState.apiPresets) ? unifiedTaskState.apiPresets : [])
+    .filter((item) => item && !item.disabled)
+    .map((item) => ({
+      id: String(item.id || ""),
+      label: String(item.name || item.id),
+    }))
+    .filter((item) => item.id);
+}
+
+function populateUnifiedWarmupAccounts(selectedIds = null) {
+  const kindEl = document.getElementById("unified-task-warmup-kind");
+  const scopeEl = document.getElementById("unified-task-warmup-scope");
+  const scopeField = document.getElementById("unified-task-warmup-scope-field");
+  const accountsField = document.getElementById("unified-task-warmup-accounts-field");
+  const box = document.getElementById("unified-task-warmup-accounts-box");
+  if (!kindEl || !box) return;
+  const kind = kindEl.value || "codex_oauth";
+  const isApi = kind === "api";
+  if (scopeEl) {
+    if (isApi) {
+      scopeEl.value = "selected";
+    } else if (Array.isArray(selectedIds)) {
+      scopeEl.value = selectedIds.length > 0 ? "selected" : "all";
+    }
+    scopeEl.disabled = isApi;
+  }
+  if (scopeField && unifiedTaskIsAccountWarmup()) {
+    scopeField.classList.toggle("hidden", isApi);
+  }
+  const scope = isApi ? "selected" : (scopeEl?.value || "all");
+  const items = unifiedWarmupItemsForKind(kind);
+  let checkedSet;
+  if (Array.isArray(selectedIds)) {
+    checkedSet = new Set(selectedIds.map(String));
+  } else {
+    checkedSet = new Set(
+      Array.from(box.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value),
+    );
+  }
+  if (!items.length) {
+    box.innerHTML = '<span class="meta-text">（当前类型暂无已启用账号/预设）</span>';
+  } else {
+    box.innerHTML = items
+      .map((item) => {
+        const checked = checkedSet.has(item.id) ? " checked" : "";
+        return `<label class="weekday-chip"><input type="checkbox" value="${escapeHtml(item.id)}"${checked} /><span>${escapeHtml(item.label)}</span></label>`;
+      })
+      .join("");
+  }
+  if (accountsField && unifiedTaskIsAccountWarmup()) {
+    accountsField.classList.toggle("hidden", !isApi && scope !== "selected");
+  }
+}
+
 function updateUnifiedTaskTypeVisibility() {
   const presetTest = unifiedTaskIsPresetTest();
   const workflow = unifiedTaskIsWorkflow();
   const codexExec = unifiedTaskIsCodexExec();
+  const accountWarmup = unifiedTaskIsAccountWarmup();
   document.querySelectorAll(".unified-terminal-task-field").forEach((field) => {
-    field.classList.toggle("hidden", presetTest || workflow || codexExec);
+    field.classList.toggle("hidden", presetTest || workflow || codexExec || accountWarmup);
   });
   document.querySelectorAll(".unified-preset-test-field").forEach((field) => {
     field.classList.toggle("hidden", !presetTest);
@@ -650,6 +747,9 @@ function updateUnifiedTaskTypeVisibility() {
   document.querySelectorAll(".unified-codex-exec-field").forEach((field) => {
     field.classList.toggle("hidden", !codexExec);
   });
+  document.querySelectorAll(".unified-account-warmup-field").forEach((field) => {
+    field.classList.toggle("hidden", !accountWarmup);
+  });
   if (presetTest) {
     updateUnifiedPresetScheduleVisibility();
     populateUnifiedPresetSelect(document.getElementById("unified-task-preset-id")?.value || "");
@@ -659,6 +759,9 @@ function updateUnifiedTaskTypeVisibility() {
   } else if (codexExec) {
     updateUnifiedCodexScheduleVisibility();
     populateUnifiedCodexPresetSelect(document.getElementById("unified-task-codex-preset-id")?.value || "");
+  } else if (accountWarmup) {
+    updateUnifiedWarmupScheduleVisibility();
+    populateUnifiedWarmupAccounts();
   } else {
     updateUnifiedTargetModeVisibility();
     updateUnifiedScheduleModeVisibility();
@@ -829,6 +932,21 @@ function updateUnifiedCodexScheduleVisibility() {
     ?.classList.toggle("hidden", scheduleType !== "weekly");
   document
     .getElementById("unified-task-codex-interval-field")
+    ?.classList.toggle("hidden", scheduleType !== "interval");
+}
+
+function updateUnifiedWarmupScheduleVisibility() {
+  if (!unifiedTaskIsAccountWarmup()) return;
+  const scheduleType =
+    document.getElementById("unified-task-warmup-schedule-type")?.value || "daily";
+  document
+    .getElementById("unified-task-warmup-time-field")
+    ?.classList.toggle("hidden", scheduleType === "interval");
+  document
+    .getElementById("unified-task-warmup-weekday-field")
+    ?.classList.toggle("hidden", scheduleType !== "weekly");
+  document
+    .getElementById("unified-task-warmup-interval-field")
     ?.classList.toggle("hidden", scheduleType !== "interval");
 }
 
@@ -1161,6 +1279,82 @@ async function createUnifiedCodexExecTask(createBtn) {
   }
 }
 
+function buildUnifiedAccountWarmupPayload() {
+  const name = document.getElementById("unified-task-warmup-name")?.value.trim() || "";
+  const warmupKind = document.getElementById("unified-task-warmup-kind")?.value || "codex_oauth";
+  const scope = warmupKind === "api"
+    ? "selected"
+    : (document.getElementById("unified-task-warmup-scope")?.value || "all");
+  const prompt = document.getElementById("unified-task-warmup-prompt")?.value.trim() || "回复OK";
+  const scheduleType =
+    document.getElementById("unified-task-warmup-schedule-type")?.value || "daily";
+  if (!name) return { error: "请输入任务名称。" };
+  const selectedIds = Array.from(
+    document.querySelectorAll("#unified-task-warmup-accounts-box input[type=checkbox]:checked"),
+  ).map((cb) => cb.value).filter(Boolean);
+  if ((scope === "selected" || warmupKind === "api") && selectedIds.length === 0) {
+    return { error: warmupKind === "api" ? "请至少选择一个 API 预设。" : "请至少选择一个目标账号。" };
+  }
+  const payload = {
+    name,
+    task_kind: "account_warmup",
+    warmup_kind: warmupKind,
+    warmup_account_ids: scope === "all" && warmupKind !== "api" ? [] : selectedIds,
+    prompt,
+    schedule_type: scheduleType,
+    enabled: document.getElementById("unified-task-warmup-enabled")?.checked ?? true,
+  };
+  if (scheduleType === "daily" || scheduleType === "weekly") {
+    payload.time = document.getElementById("unified-task-warmup-time")?.value || "";
+    if (!payload.time) return { error: "请选择执行时间。" };
+  }
+  if (scheduleType === "weekly") {
+    const weekdayBoxes = document.querySelectorAll(
+      "#unified-task-warmup-weekdays input[type=checkbox]:checked",
+    );
+    payload.weekdays = Array.from(weekdayBoxes)
+      .map((cb) => Number(cb.value))
+      .filter((n) => Number.isFinite(n));
+    if (payload.weekdays.length === 0) {
+      return { error: "每周模式至少选择一个星期。" };
+    }
+  }
+  if (scheduleType === "interval") {
+    payload.interval_minutes = Number(
+      document.getElementById("unified-task-warmup-interval")?.value || 0,
+    );
+    if (!Number.isFinite(payload.interval_minutes) || payload.interval_minutes <= 0) {
+      return { error: "间隔分钟数必须大于 0。" };
+    }
+  }
+  return { payload };
+}
+
+async function createUnifiedAccountWarmupTask(createBtn) {
+  const built = buildUnifiedAccountWarmupPayload();
+  if (built.error) {
+    setUnifiedCreateStatus(built.error, "warn");
+    return;
+  }
+  setUnifiedTaskButtonBusy(createBtn, true, "创建中...");
+  setUnifiedCreateStatus("正在创建账号定时预热任务...", "info");
+  try {
+    await requestJson("/api/workflow-schedules", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(built.payload),
+    });
+    setUnifiedCreateStatus("已创建账号定时预热任务。", "ok");
+    clearUnifiedTaskForm();
+    hideUnifiedTaskForm();
+    await loadUnifiedTasks();
+  } catch (error) {
+    setUnifiedCreateStatus(error?.message || "创建账号定时预热任务失败。", "warn");
+  } finally {
+    setUnifiedTaskButtonBusy(createBtn, false);
+  }
+}
+
 async function createUnifiedTask() {
   // When editing an existing task, save changes instead of creating a new one.
   if (unifiedTaskState.editTaskId) {
@@ -1185,6 +1379,9 @@ async function createUnifiedTask() {
   }
   if (taskType === "codex-exec") {
     return createUnifiedCodexExecTask(createBtn);
+  }
+  if (taskType === "account-warmup") {
+    return createUnifiedAccountWarmupTask(createBtn);
   }
 
   if (!text.trim()) {
@@ -1380,16 +1577,53 @@ function unifiedDeliveryStatus(task) {
     scheduled: "等待发送",
     dispatching: "正在发送",
     sending: "正在发送",
-    pending_confirmation: "已提交，等待确认（请勿重复发送）",
-    submitted_pending_confirmation: "已提交，等待确认（请勿重复发送）",
-    in_flight: "已提交，等待确认（请勿重复发送）",
+    pending_confirmation: "已提交，待确认接收（请勿重复发送）",
+    submitted_pending_confirmation: "已提交，待确认接收（请勿重复发送）",
+    in_flight: "已提交，待确认接收（请勿重复发送）",
     confirmed: "已确认接收",
     submitted_unverifiable: "已提交，暂无法核验（请勿盲目重发）",
     written: "已提交，暂无法核验（请勿盲目重发）",
     unverified: "已提交，暂无法核验（请勿盲目重发）",
-    unknown: "已提交，暂无法核验（请勿盲目重发）",
+    unknown: "结果未知，暂无法核验（请勿盲目重发）",
     failed: "发送失败",
   })[rawStatus] || (typeof task === "object" ? task?.status : rawStatus) || "等待发送";
+}
+
+function hasDiagnosticNumber(value) {
+  return value !== undefined && value !== null && value !== "" && Number.isFinite(Number(value));
+}
+
+function defaultDiagnosticWriteStatus(status) {
+  if (status === "queued" || status === "pending" || status === "scheduled") return "等待写入";
+  if (status === "dispatching" || status === "sending") return "进行中";
+  if (status === "unknown") return "不确定";
+  if (status === "failed") return "失败";
+  if (
+    status === "confirmed"
+    || status === "pending_confirmation"
+    || status === "submitted_pending_confirmation"
+    || status === "in_flight"
+    || status === "submitted_unverifiable"
+    || status === "written"
+    || status === "unverified"
+  ) {
+    return "成功";
+  }
+  return "未知";
+}
+
+function defaultDiagnosticNativeReceipt(status) {
+  if (status === "queued" || status === "pending" || status === "scheduled") return "待发送";
+  if (status === "dispatching" || status === "sending") return "等待确认";
+  if (status === "confirmed") return "已确认";
+  if (status === "pending_confirmation" || status === "submitted_pending_confirmation" || status === "in_flight") {
+    return "等待生成";
+  }
+  if (status === "submitted_unverifiable" || status === "written" || status === "unverified") {
+    return "暂无原生记录";
+  }
+  if (status === "failed") return "未确认";
+  return "未知";
 }
 
 function renderDeliveryDiagnosticsHtml(task) {
@@ -1400,31 +1634,20 @@ function renderDeliveryDiagnosticsHtml(task) {
       || task.agent
       || task.writeStatus
       || task.nativeReceipt
-      || Number.isFinite(Number(task.sendElapsedMs))
-      || Number.isFinite(Number(task.confirmElapsedMs))
-      || Number.isFinite(Number(task.duplicateCount))
+      || hasDiagnosticNumber(task.sendElapsedMs)
+      || hasDiagnosticNumber(task.confirmElapsedMs)
+      || hasDiagnosticNumber(task.duplicateCount)
       || (status && status !== "queued" && status !== "pending" && status !== "scheduled"),
   );
   if (!hasMeta) return "";
   const msgId = String(task.deliveryId || task.taskId || task.id || "-");
   const target = String(task.terminalName || task.sessionId || "-");
   const agent = String(task.agent || task.activityAgent || "-");
-  const writeText = String(task.writeStatus || (status === "failed" ? "失败" : status === "dispatching" || status === "sending" ? "进行中" : "成功"));
-  const receiptText = String(
-    task.nativeReceipt
-      || (status === "confirmed"
-        ? "已确认"
-        : status === "submitted_unverifiable" || status === "written" || status === "unverified"
-          ? "暂无原生记录"
-          : status === "pending_confirmation" || status === "submitted_pending_confirmation" || status === "in_flight"
-            ? "等待生成"
-            : status === "failed"
-              ? "未确认"
-              : "-"),
-  );
-  const sendMs = Number.isFinite(Number(task.sendElapsedMs)) ? `${Math.round(Number(task.sendElapsedMs))} ms` : "-";
-  const confirmMs = Number.isFinite(Number(task.confirmElapsedMs)) ? `${Math.round(Number(task.confirmElapsedMs))} ms` : "-";
-  const dupCount = Number.isFinite(Number(task.duplicateCount)) ? String(Number(task.duplicateCount)) : "0";
+  const writeText = String(task.writeStatus || defaultDiagnosticWriteStatus(status));
+  const receiptText = String(task.nativeReceipt || defaultDiagnosticNativeReceipt(status));
+  const sendMs = hasDiagnosticNumber(task.sendElapsedMs) ? `${Math.round(Number(task.sendElapsedMs))} ms` : "-";
+  const confirmMs = hasDiagnosticNumber(task.confirmElapsedMs) ? `${Math.round(Number(task.confirmElapsedMs))} ms` : "-";
+  const dupCount = hasDiagnosticNumber(task.duplicateCount) ? String(Number(task.duplicateCount)) : "未统计";
   const rows = [
     ["消息编号", msgId],
     ["目标终端", target],
@@ -1555,15 +1778,29 @@ function normalizeUnifiedPresetTestTask(task) {
   };
 }
 
+function formatUnifiedWarmupTargetLabel(task) {
+  const kind = String(task?.warmup_kind || "");
+  const ids = Array.isArray(task?.warmup_account_ids) ? task.warmup_account_ids : [];
+  const kindLabel = kind === "agy" ? "AGY" : kind === "api" ? "API 预设" : "Codex OAuth";
+  if (task?.preset_name) {
+    return `${kindLabel}：${task.preset_name}`;
+  }
+  if (!ids.length) {
+    return `全部启用 ${kindLabel}`;
+  }
+  return `${kindLabel} (${ids.length})`;
+}
+
 function normalizeUnifiedWorkflowTask(task) {
   if (!task?.id) return null;
   const isCodexExec = task.task_kind === "codex_exec";
   const isAgyActivate = task.task_kind === "agy_activate_account";
+  const isAccountWarmup = task.task_kind === "account_warmup";
   const last = task.last_result;
   const durationLabel = Number.isFinite(Number(last?.duration_ms))
     ? ` · ${(Number(last.duration_ms) / 1000).toFixed(1)}s`
     : "";
-  const promptPrefix = isCodexExec && task.prompt ? `[${task.prompt}] ` : "";
+  const promptPrefix = (isCodexExec || isAccountWarmup) && task.prompt ? `[${task.prompt}] ` : "";
   const resultSummary = task.running
     ? `${promptPrefix}正在后台执行…`
     : !last
@@ -1572,13 +1809,21 @@ function normalizeUnifiedWorkflowTask(task) {
   return {
     taskId: String(task.id),
     source: "workflow",
-    type: isCodexExec ? "codex-exec" : isAgyActivate ? "agy-activate" : "workflow",
+    type: isCodexExec
+      ? "codex-exec"
+      : isAgyActivate
+        ? "agy-activate"
+        : isAccountWarmup
+          ? "account-warmup"
+          : "workflow",
     taskKind: String(task.task_kind || "workflow"),
     terminalName: isCodexExec
       ? String(task.preset_name || task.preset_id || "预设已删除")
       : isAgyActivate
         ? String(task.agy_account_name || task.agy_account_id || task.name || "AGY 账号")
-        : String(task.workflow_label || task.workflow_id || "工作流已删除"),
+        : isAccountWarmup
+          ? formatUnifiedWarmupTargetLabel(task)
+          : String(task.workflow_label || task.workflow_id || "工作流已删除"),
     dueAt: Number(task.next_fire_at_millis || 0),
     preview: resultSummary,
     label: String(task.schedule_desc || ""),
@@ -1590,6 +1835,8 @@ function normalizeUnifiedWorkflowTask(task) {
     name: String(task.name || ""),
     workflowId: String(task.workflow_id || ""),
     presetId: String(task.preset_id || ""),
+    warmupKind: String(task.warmup_kind || "codex_oauth"),
+    warmupAccountIds: Array.isArray(task.warmup_account_ids) ? task.warmup_account_ids.map(String) : [],
     agyAccountId: String(task.agy_account_id || ""),
     agyAccountName: String(task.agy_account_name || ""),
     prompt: String(task.prompt || "回复OK"),
@@ -1884,6 +2131,7 @@ if (typeof globalThis !== "undefined") {
     renderUnifiedRuntimeSummary,
     unifiedDeliveryStatus,
     renderDeliveryDiagnosticsHtml,
+    normalizeUnifiedPasteTask,
   };
 }
 
@@ -1934,7 +2182,13 @@ function renderUnifiedTaskTable() {
               ? "Codex Exec"
               : task.type === "agy-activate"
                 ? "AGY 周限"
-                : "工作流")
+                : task.type === "account-warmup"
+                  ? (task.warmupKind === "agy"
+                    ? "AGY 预热"
+                    : task.warmupKind === "api"
+                      ? "API 预热"
+                      : "OAuth 预热")
+                  : "工作流")
             : "服务端";
       const status = task.source === "preset-test"
         ? task.enabled
@@ -2250,6 +2504,37 @@ function fillUnifiedFormFromTask(task) {
     updateUnifiedCodexScheduleVisibility();
     return;
   }
+  if (task.source === "workflow" && task.type === "account-warmup") {
+    const nameEl = document.getElementById("unified-task-warmup-name");
+    const kindEl = document.getElementById("unified-task-warmup-kind");
+    const scopeEl = document.getElementById("unified-task-warmup-scope");
+    const promptEl = document.getElementById("unified-task-warmup-prompt");
+    const scheduleTypeEl = document.getElementById("unified-task-warmup-schedule-type");
+    const timeEl = document.getElementById("unified-task-warmup-time");
+    const weekdayBoxes = document.querySelectorAll(
+      "#unified-task-warmup-weekdays input[type=checkbox]",
+    );
+    const intervalEl = document.getElementById("unified-task-warmup-interval");
+    const enabledEl = document.getElementById("unified-task-warmup-enabled");
+    if (nameEl) nameEl.value = task.name || "";
+    if (kindEl) kindEl.value = task.warmupKind || "codex_oauth";
+    const selectedIds = Array.isArray(task.warmupAccountIds) ? task.warmupAccountIds : [];
+    if (scopeEl) scopeEl.value = task.warmupKind === "api" || selectedIds.length > 0 ? "selected" : "all";
+    populateUnifiedWarmupAccounts(selectedIds);
+    if (promptEl) promptEl.value = task.prompt || "回复OK";
+    if (scheduleTypeEl) scheduleTypeEl.value = task.scheduleType || "daily";
+    if (timeEl) timeEl.value = task.scheduleTime || "05:00";
+    const selectedWeekdays = Array.isArray(task.weekdays)
+      ? task.weekdays.map(Number)
+      : [];
+    weekdayBoxes.forEach((cb) => {
+      cb.checked = selectedWeekdays.includes(Number(cb.value));
+    });
+    if (intervalEl) intervalEl.value = String(task.intervalMinutes || 60);
+    if (enabledEl) enabledEl.checked = task.enabled;
+    updateUnifiedWarmupScheduleVisibility();
+    return;
+  }
   if (task.source === "workflow") {
     const nameEl = document.getElementById("unified-task-workflow-name");
     const scheduleTypeEl = document.getElementById("unified-task-workflow-schedule-type");
@@ -2339,9 +2624,11 @@ function enterUnifiedEditMode(taskId, source = "server") {
         ? "unified-task-preset-name"
         : source === "workflow" && task?.type === "codex-exec"
           ? "unified-task-codex-name"
-          : source === "workflow"
-            ? "unified-task-workflow-name"
-            : "unified-task-text",
+          : source === "workflow" && task?.type === "account-warmup"
+            ? "unified-task-warmup-name"
+            : source === "workflow"
+              ? "unified-task-workflow-name"
+              : "unified-task-text",
     )
     ?.focus();
   document.getElementById("unified-task-create-btn")?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -2381,6 +2668,11 @@ function clearUnifiedTaskForm() {
   const codexPromptEl = document.getElementById("unified-task-codex-prompt");
   const codexTimeEl = document.getElementById("unified-task-codex-time");
   const codexEnabledEl = document.getElementById("unified-task-codex-enabled");
+  const warmupNameEl = document.getElementById("unified-task-warmup-name");
+  const warmupPromptEl = document.getElementById("unified-task-warmup-prompt");
+  const warmupTimeEl = document.getElementById("unified-task-warmup-time");
+  const warmupEnabledEl = document.getElementById("unified-task-warmup-enabled");
+  const warmupScopeEl = document.getElementById("unified-task-warmup-scope");
   const scheduleModeEl = document.getElementById("unified-task-schedule-mode");
   const repeatTimeEl = document.getElementById("unified-task-repeat-time");
   const intervalStartEl = document.getElementById("unified-task-interval-start");
@@ -2397,14 +2689,19 @@ function clearUnifiedTaskForm() {
   if (codexNameEl) codexNameEl.value = "";
   if (codexPromptEl) codexPromptEl.value = "回复OK";
   if (codexTimeEl) codexTimeEl.value = "05:00";
+  if (warmupNameEl) warmupNameEl.value = "";
+  if (warmupPromptEl) warmupPromptEl.value = "回复OK";
+  if (warmupTimeEl) warmupTimeEl.value = "05:00";
+  if (warmupScopeEl) warmupScopeEl.value = "all";
   document
-    .querySelectorAll("#unified-task-preset-weekdays input[type=checkbox], #unified-task-workflow-weekdays input[type=checkbox], #unified-task-codex-weekdays input[type=checkbox]")
+    .querySelectorAll("#unified-task-preset-weekdays input[type=checkbox], #unified-task-workflow-weekdays input[type=checkbox], #unified-task-codex-weekdays input[type=checkbox], #unified-task-warmup-weekdays input[type=checkbox], #unified-task-warmup-accounts-box input[type=checkbox]")
     .forEach((cb) => {
       cb.checked = false;
     });
   if (presetEnabledEl) presetEnabledEl.checked = true;
   if (workflowEnabledEl) workflowEnabledEl.checked = true;
   if (codexEnabledEl) codexEnabledEl.checked = true;
+  if (warmupEnabledEl) warmupEnabledEl.checked = true;
   setUnifiedCreateStatus("", "muted");
 }
 
@@ -2413,13 +2710,18 @@ async function updateUnifiedTask() {
   if (!taskId) return;
   const editingPresetTest = unifiedTaskState.editTaskSource === "preset-test";
   const editingWorkflowEntry =
-    unifiedTaskState.editTaskSource === "workflow" && unifiedTaskState.editTaskType !== "codex-exec";
+    unifiedTaskState.editTaskSource === "workflow"
+    && unifiedTaskState.editTaskType !== "codex-exec"
+    && unifiedTaskState.editTaskType !== "account-warmup";
   const editingCodexExec =
     unifiedTaskState.editTaskSource === "workflow" && unifiedTaskState.editTaskType === "codex-exec";
+  const editingAccountWarmup =
+    unifiedTaskState.editTaskSource === "workflow" && unifiedTaskState.editTaskType === "account-warmup";
   if (
     editingPresetTest !== unifiedTaskIsPresetTest()
     || editingWorkflowEntry !== unifiedTaskIsWorkflow()
     || editingCodexExec !== unifiedTaskIsCodexExec()
+    || editingAccountWarmup !== unifiedTaskIsAccountWarmup()
   ) {
     setUnifiedCreateStatus("编辑时不能转换任务类型；请删除原任务后重新创建。", "warn");
     return;
@@ -2429,6 +2731,9 @@ async function updateUnifiedTask() {
   }
   if (editingCodexExec) {
     return updateUnifiedCodexExecTask(taskId);
+  }
+  if (editingAccountWarmup) {
+    return updateUnifiedAccountWarmupTask(taskId);
   }
   if (editingWorkflowEntry) {
     return updateUnifiedWorkflowTask(taskId);
@@ -2614,6 +2919,62 @@ async function updateUnifiedCodexExecTask(taskId) {
     setUnifiedTaskButtonBusy(saveBtn, false);
     setUnifiedEditModeButtonLabels(Boolean(unifiedTaskState.editTaskId));
   }
+}
+
+async function updateUnifiedAccountWarmupTask(taskId) {
+  const built = buildUnifiedAccountWarmupPayload();
+  if (built.error) {
+    setUnifiedCreateStatus(built.error, "warn");
+    return;
+  }
+  const saveBtn = document.getElementById("unified-task-create-btn");
+  setUnifiedTaskButtonBusy(saveBtn, true, "保存中...");
+  setUnifiedCreateStatus("正在保存账号定时预热任务...", "info");
+  try {
+    await requestJson(`/api/workflow-schedules/${encodeURIComponent(taskId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(built.payload),
+    });
+    setUnifiedCreateStatus("已更新账号定时预热任务。", "ok");
+    exitUnifiedEditMode();
+    clearUnifiedTaskForm();
+    hideUnifiedTaskForm();
+    await loadUnifiedTasks();
+  } catch (error) {
+    setUnifiedCreateStatus(error?.message || "更新账号定时预热任务失败。", "warn");
+  } finally {
+    setUnifiedTaskButtonBusy(saveBtn, false);
+    setUnifiedEditModeButtonLabels(Boolean(unifiedTaskState.editTaskId));
+  }
+}
+
+function openUnifiedAccountWarmupFromToolbar() {
+  const activeTab = document.querySelector(".account-type-tabs .account-type-tab.active");
+  const rawKind = activeTab?.dataset?.kind || "oauth";
+  const mappedKind = rawKind === "agy" ? "agy" : rawKind === "api" ? "api" : "codex_oauth";
+  if (typeof setActiveTab === "function") setActiveTab("settings");
+  if (typeof setActiveSettingsTab === "function") setActiveSettingsTab("auto-continue-tasks");
+  exitUnifiedEditMode();
+  clearUnifiedTaskForm();
+  const typeSelect = document.getElementById("unified-task-type");
+  if (typeSelect) typeSelect.value = "account-warmup";
+  const kindSelect = document.getElementById("unified-task-warmup-kind");
+  if (kindSelect) kindSelect.value = mappedKind;
+  const scopeSelect = document.getElementById("unified-task-warmup-scope");
+  if (scopeSelect) scopeSelect.value = mappedKind === "api" ? "selected" : "all";
+  const nameInput = document.getElementById("unified-task-warmup-name");
+  if (nameInput) {
+    const defaultLabel = mappedKind === "agy" ? "AGY" : mappedKind === "api" ? "API 预设" : "Codex OAuth";
+    nameInput.value = `每日 05:00 预热 ${defaultLabel}`;
+  }
+  const timeEl = document.getElementById("unified-task-warmup-time");
+  if (timeEl) timeEl.value = "05:00";
+  updateUnifiedTaskTypeVisibility();
+  showUnifiedTaskForm();
+  setUnifiedCreateStatus("已预填 05:00 账号定时预热（周限 0% 会先刷新额度，仍为 0% 跳过），请确认后点击「创建任务」。", "info");
+  nameInput?.focus();
+  document.getElementById("unified-task-form-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 async function runUnifiedWorkflowTask(taskId) {
@@ -2922,6 +3283,18 @@ function initUnifiedTaskBindings() {
   document
     .getElementById("unified-task-codex-schedule-type")
     ?.addEventListener("change", updateUnifiedCodexScheduleVisibility);
+  document
+    .getElementById("unified-task-warmup-kind")
+    ?.addEventListener("change", () => populateUnifiedWarmupAccounts([]));
+  document
+    .getElementById("unified-task-warmup-scope")
+    ?.addEventListener("change", () => populateUnifiedWarmupAccounts());
+  document
+    .getElementById("unified-task-warmup-schedule-type")
+    ?.addEventListener("change", updateUnifiedWarmupScheduleVisibility);
+  document
+    .getElementById("account-warmup-schedule-btn")
+    ?.addEventListener("click", openUnifiedAccountWarmupFromToolbar);
 
   document.getElementById("unified-task-create-btn")?.addEventListener("click", createUnifiedTask);
   document.getElementById("unified-task-new-btn")?.addEventListener("click", () => {
@@ -2939,7 +3312,9 @@ function initUnifiedTaskBindings() {
             ? "unified-task-workflow-name"
             : unifiedTaskIsCodexExec()
               ? "unified-task-codex-name"
-              : "unified-task-text",
+              : unifiedTaskIsAccountWarmup()
+                ? "unified-task-warmup-name"
+                : "unified-task-text",
       )
       ?.focus();
     document.getElementById("unified-task-form-card")?.scrollIntoView({ behavior: "smooth", block: "center" });

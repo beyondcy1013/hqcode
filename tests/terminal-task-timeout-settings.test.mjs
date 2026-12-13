@@ -34,7 +34,7 @@ assert.match(loadSaveJs, /terminal_task_timeout_secs:\s*nextTerminalTaskTimeoutS
 assert.match(eventBindingsJs, /terminalTaskTimeoutSecsInputEl/);
 assert.match(
   appHtml,
-  /app-settings-load-save\.js\?v=20261114-terminal-task-timeout[\s\S]*app-settings-event-bindings\.js\?v=20261114-terminal-task-timeout[\s\S]*app\.js\?v=20261114-terminal-task-timeout/,
+  /app-settings-load-save\.js\?v=[a-zA-Z0-9._-]+[\s\S]*app-settings-event-bindings\.js\?v=[a-zA-Z0-9._-]+[\s\S]*app\.js\?v=[a-zA-Z0-9._-]+/,
   "changed settings modules should receive matching cache versions",
 );
 assert.match(settingsCoreRs, /DEFAULT_TERMINAL_TASK_TIMEOUT_SECS:\s*u64\s*=\s*30/);

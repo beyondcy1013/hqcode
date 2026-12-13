@@ -49,9 +49,13 @@ function sendSlashCommand(command, { enterDelayMs = 0, sessionId = "" } = {}) {
   if (!commandLine) {
     return false;
   }
-  const compactCommand = commandLine.split(/\s+/)[0] === "/compact";
-  const targetSessionId = String(sessionId || (compactCommand ? state.activeSessionId : "") || "").trim();
-  const requestSessionId = String(targetSessionId || state.activeSessionId || "").trim();
+  const targetSessionId = String(sessionId || state.activeSessionId || "").trim();
+  if (!targetSessionId) {
+    if (typeof updateStatus === "function") {
+      updateStatus(`当前无可用目标终端，已取消发送斜杠命令「${commandLine}」。`, "warn");
+    }
+    return false;
+  }
   if (typeof terminalCompactCommandAllowed === "function"
     && !terminalCompactCommandAllowed(commandLine, targetSessionId)) return false;
   const requestedEnterDelayMs = mobileKeyDelayMs(enterDelayMs, 0);
@@ -67,10 +71,10 @@ function sendSlashCommand(command, { enterDelayMs = 0, sessionId = "" } = {}) {
     .then(async () => {
       if (typeof terminalCompactCommandAllowed === "function"
         && !terminalCompactCommandAllowed(commandLine, targetSessionId)) return;
-      if (typeof requestJson === "function" && requestSessionId) {
+      if (typeof requestJson === "function") {
         try {
           const res = await requestJson(
-            `/api/terminal/sessions/${encodeURIComponent(requestSessionId)}/slash-command`,
+            `/api/terminal/sessions/${encodeURIComponent(targetSessionId)}/slash-command`,
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -80,21 +84,32 @@ function sendSlashCommand(command, { enterDelayMs = 0, sessionId = "" } = {}) {
               }),
             },
           );
-          if (res?.ok) {
+          if (res?.ok === true) {
             return;
           }
+          const rejected = res?.error || res?.message || "服务端未确认成功";
+          console.warn("sendSlashCommand rejected without ok=true, skipping direct PTY fallback", res);
+          if (typeof updateStatus === "function") {
+            updateStatus(`斜杠命令「${commandLine}」未获成功确认（${rejected}），未自动重发，请先核对终端状态。`, "warn");
+          }
+          return;
         } catch (error) {
-          console.warn("sendSlashCommand endpoint failed, falling back to direct PTY input", error);
+          const status = Number(error?.status || 0);
+          if (status !== 404 && status !== 405) {
+            console.warn("sendSlashCommand request failed or response lost, skipping direct PTY replay", error);
+            if (typeof updateStatus === "function") {
+              updateStatus(`斜杠命令「${commandLine}」响应未知（${error?.message || "网络异常"}），已阻止重复输入至终端，请先核对终端回显。`, "warn");
+            }
+            return;
+          }
+          console.warn(`sendSlashCommand endpoint unavailable (HTTP ${status}), falling back to direct PTY input`, error);
         }
       }
-      const sendInput = (data) => {
-        if (!targetSessionId
-          || (compactCommand && !sessionId && targetSessionId === state.activeSessionId)) {
-          sendTerminalInput(data, { flush: true });
-          return true;
-        }
-        return sendTerminalInputToSession(data, targetSessionId);
-      };
+      const sendInput = (data) => (
+        typeof sendTerminalInputToSession === "function"
+          ? sendTerminalInputToSession(data, targetSessionId) === true
+          : false
+      );
       if (!sendInput(commandLine)) {
         throw new Error(`终端 ${targetSessionId} 当前不可输入。`);
       }

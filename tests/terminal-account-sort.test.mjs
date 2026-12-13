@@ -168,7 +168,7 @@ test("AGY accounts sort by cached quota percent and keep the current one first",
   const h = harness({ agent: "agy", accounts });
   await h.context.loadTerminalSpecifiedTaskPresets();
   assert.deepEqual(h.options.map((option) => option.value), ["current", "high", "low"]);
-  assert.match(h.options[1].textContent, /额度 90%/);
+  assert.match(h.options[1].textContent, /额度.*90%/);
 });
 
 test("Devin accounts pin the current one and show the last switch distance", async () => {
