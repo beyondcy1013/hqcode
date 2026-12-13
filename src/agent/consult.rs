@@ -846,22 +846,36 @@ mod tests {
 
     #[test]
     fn test_path_safety_within_workspace() {
-        let ws = Path::new("/home/codes/tools/webClx");
-        let home = Path::new("/home/root");
+        let base_dir = std::env::temp_dir().join(format!(
+            "consult-path-safety-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws = base_dir.join("ws");
+        let home = base_dir.join("home");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let ws = std::fs::canonicalize(&ws).unwrap();
+        let home = std::fs::canonicalize(&home).unwrap();
 
         // 正常相对路径
-        let resolved = resolve_output_file_path(ws, Some(home), None, "docs/review.md").unwrap();
+        let resolved = resolve_output_file_path(&ws, Some(&home), None, "docs/review.md").unwrap();
         assert_eq!(resolved, ws.join("docs/review.md"));
 
         // 正常安全绝对路径
-        let abs = "/home/codes/tools/webClx/output.json";
-        let resolved_abs = resolve_output_file_path(ws, Some(home), None, abs).unwrap();
-        assert_eq!(resolved_abs, PathBuf::from(abs));
+        let abs = ws.join("output.json");
+        let abs_str = abs.to_str().unwrap();
+        let resolved_abs = resolve_output_file_path(&ws, Some(&home), None, abs_str).unwrap();
+        assert_eq!(resolved_abs, abs);
 
         // 恶意跨级逃逸 ../../../etc/shadow
         let escape = "../../../../../etc/shadow";
-        let err = resolve_output_file_path(ws, Some(home), None, escape);
+        let err = resolve_output_file_path(&ws, Some(&home), None, escape);
         assert!(err.is_err(), "should reject escaping workspace");
+
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 
     #[tokio::test]

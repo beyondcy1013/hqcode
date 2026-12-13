@@ -112,7 +112,7 @@ test("verified source release extracts into a clean ordinary directory", () => {
   try {
     assert.equal(result.status, 0, result.stderr);
     const projectDir = result.stdout.trim();
-    assert.match(projectDir, /^\/home\/cache\/webclx-release\/source-release\./);
+    assert.match(projectDir, /\/webclx-release\/source-release\./);
     assert.equal(readFileSync(join(projectDir, "SOURCE_RELEASE"), "utf8").includes("1.8.9"), true);
     assert.notEqual(run("git", ["-C", projectDir, "rev-parse", "--is-inside-work-tree"]).status, 0);
     rmSync(projectDir.replace(/\/webClx-1\.8\.9$/, ""), { recursive: true, force: true });

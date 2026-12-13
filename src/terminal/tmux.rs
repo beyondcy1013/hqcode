@@ -967,7 +967,10 @@ fn run_tmux_new_session(
     // Always enter through the user's login shell. This preserves the user's
     // own environment/configuration while preventing webClx's service
     // environment from being copied into the PTY.
-    let runuser_needed = true;
+    #[cfg(unix)]
+    let runuser_needed = should_use_runuser_for_euid(unsafe { libc::geteuid() });
+    #[cfg(not(unix))]
+    let runuser_needed = false;
     if runuser_needed {
         build_tmux_args(&mut command);
         append_runuser_login_shell(&mut command, user_profile);
@@ -1082,6 +1085,10 @@ fn null_device_metadata_problem(mode: u32, major: u32, minor: u32) -> Option<Str
     } else {
         None
     }
+}
+
+fn should_use_runuser_for_euid(euid: u32) -> bool {
+    cfg!(target_os = "linux") && euid == 0
 }
 
 fn append_runuser_login_shell(command: &mut Command, user_profile: &runtime_paths::UserProfile) {
@@ -1304,6 +1311,12 @@ mod isolation_tests {
         assert_eq!(parse_tmux_pane_size(b"233 1\n"), None);
         assert_eq!(parse_tmux_pane_size(b""), None);
         assert_eq!(parse_tmux_pane_size(b"invalid"), None);
+    }
+
+    #[test]
+    fn should_use_runuser_only_for_root_on_linux() {
+        assert_eq!(should_use_runuser_for_euid(0), cfg!(target_os = "linux"));
+        assert!(!should_use_runuser_for_euid(1001));
     }
 }
 

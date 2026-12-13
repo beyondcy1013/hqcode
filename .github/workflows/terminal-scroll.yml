@@ -2,7 +2,7 @@ name: Terminal scroll regression
 
 on:
   push:
-    paths: &scroll-paths
+    paths:
       - static/terminal*.js
       - static/terminal.html
       - static/styles*.css
@@ -18,7 +18,21 @@ on:
       - .github/workflows/terminal-scroll.yml
       - AGENTS.md
   pull_request:
-    paths: *scroll-paths
+    paths:
+      - static/terminal*.js
+      - static/terminal.html
+      - static/styles*.css
+      - static/vendor/xterm*
+      - src/terminal.rs
+      - src/terminal/**
+      - crates/terminal_core/**
+      - tests/terminal*.mjs
+      - tests/terminal*.browser.py
+      - tests/static-entry-assets.mjs
+      - scripts/repo-check.sh
+      - scripts/rebuild-and-deploy.sh
+      - .github/workflows/terminal-scroll.yml
+      - AGENTS.md
   workflow_dispatch:
 
 permissions:

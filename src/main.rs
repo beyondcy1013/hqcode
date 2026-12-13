@@ -994,9 +994,9 @@ mod tests {
             .find("id=\"terminal-tools-menu\"")
             .expect("terminal tools dropdown menu should exist");
         let menu_end = html[menu_start..]
-            .find("</div>")
+            .find("id=\"terminal-command-collections-menu\"")
             .map(|offset| menu_start + offset)
-            .expect("terminal tools dropdown menu should close");
+            .expect("terminal tools dropdown menu should end before collections menu");
         let menu = &html[menu_start..menu_end];
 
         assert!(keyboard_position < tools_position);

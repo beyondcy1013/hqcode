@@ -92,6 +92,10 @@ pub(super) fn observe_terminal_output_locked(
                     observation.last_output_at.max(live_last_output_at).max(now);
                 if replay_pins_output_as_viewed(&mut state.restore_replay_states, session_id, now) {
                     observation.last_viewed_output_at = observation.last_output_at;
+                } else {
+                    observation.last_output_at = observation
+                        .last_output_at
+                        .max(observation.last_viewed_output_at.saturating_add(1));
                 }
             }
             Some(_) => {

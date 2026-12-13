@@ -2033,7 +2033,7 @@ mod tests {
             "downloads page should advertise native light and dark controls"
         );
         assert!(
-            DOWNLOADS_HTML.contains("webclx:theme-mode"),
+            DOWNLOADS_HTML.contains("/assets/theme-init.js"),
             "downloads page should follow the main application's saved theme"
         );
         assert!(
@@ -2051,12 +2051,10 @@ mod tests {
         for (path, label) in [
             ("/terminal", "终端管理"),
             ("/workspace", "工作区"),
-            ("/workspace_history", "历史工作区"),
-            ("/codex_api", "LLM_API"),
-            ("/claude_api", "Claude_API"),
+            ("/workspace_history", "历史对话"),
+            ("/llm_api", "LLM_API"),
             ("/settings", "设置"),
-            ("/agent", "DeepSeek Agent"),
-            ("/codex_oauth", "Codex_OAuth"),
+            ("/collaboration", "智能体协作"),
             ("/archives", "归档列表"),
         ] {
             assert!(

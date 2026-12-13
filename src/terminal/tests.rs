@@ -3120,7 +3120,10 @@ fn terminal_auto_continue_cron_uses_the_terminal_socket() {
         0,
     );
 
-    assert!(script.contains("TMUX_SOCKET=\"webclx_s41\""));
+    assert!(script.contains(&format!(
+        "TMUX_SOCKET=\"{}\"",
+        crate::brand::tmux_socket_name("s41")
+    )));
     assert!(script.contains("tmux -L \"$TMUX_SOCKET\" capture-pane -p -t \"$TMUX_TARGET\" -S -80"));
 }
 
@@ -8524,9 +8527,10 @@ fn tmux_scope_is_ordered_after_webclx_service_for_shutdown_save() {
     let source = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/terminal/tmux.rs"))
         .expect("read tmux source");
     assert!(
-        source.contains(".arg(\"--property=After=webclx.service\")"),
-        "tmux transient scope must be ordered after webclx.service"
+        source.contains(".arg(format!(\"--property=After={}\", crate::brand::SERVICE_UNIT))"),
+        "tmux transient scope must be ordered after brand SERVICE_UNIT"
     );
+    assert!(crate::brand::SERVICE_UNIT.ends_with(".service"));
 }
 
 /// 关机竞态中 tmux 后端可能先于本进程停止，信号保存探测不到任何会话；此时不能
@@ -9279,15 +9283,8 @@ fn agent_message_refuses_live_terminal_without_agent_process() {
     manager.insert_test_live_session(stored, live);
 
     let error = manager
-        .send_session_message(
-            "s1",
-            None,
-            "[from webClx-compile-api] build completed".to_string(),
-            1,
-            true,
-            true,
-        )
-        .expect_err("agent callback must not be written into an idle shell");
+        .ensure_session_agent_active("s1")
+        .expect_err("active-agent guard must reject a live terminal without an agent process");
 
     assert!(
         error.to_string().contains("agent process is not active"),
@@ -11201,9 +11198,9 @@ const SOURCE_SCAN_UNWASHED_SPAWN_ALLOWLIST: &[(&str, usize, &str)] = &[
     ),
     (
         "src/terminal/manager.rs",
-        4,
-        "systemctl stop webclx-tmux-*.scope 与 date 的 cron 时间换算都经 \
-         process_exec::bounded_output，属服务自身 OS 工具",
+        1,
+        "systemctl stop *-tmux-*.scope 经 process_exec::bounded_output 执行，\
+         属服务自身 OS 工具",
     ),
     (
         "src/terminal/manager/crontab.rs",

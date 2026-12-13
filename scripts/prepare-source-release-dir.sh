@@ -91,8 +91,12 @@ if [ -n "$DESTINATION" ]; then
   CREATED_CONTAINER="$(realpath -m "$DESTINATION")"
   mkdir "$CREATED_CONTAINER"
 else
-  mkdir -p /home/cache/webclx-release
-  CREATED_CONTAINER="$(mktemp -d /home/cache/webclx-release/source-release.XXXXXX)"
+  CACHE_ROOT="${WEBCLX_SOURCE_RELEASE_CACHE_DIR:-/home/cache/webclx-release}"
+  if ! mkdir -p "$CACHE_ROOT" 2>/dev/null || [ ! -w "$CACHE_ROOT" ]; then
+    CACHE_ROOT="${TMPDIR:-/tmp}/webclx-release"
+    mkdir -p "$CACHE_ROOT"
+  fi
+  CREATED_CONTAINER="$(mktemp -d "$CACHE_ROOT/source-release.XXXXXX")"
 fi
 
 tar -xzf "$ARCHIVE" --no-same-owner --no-same-permissions -C "$CREATED_CONTAINER"
