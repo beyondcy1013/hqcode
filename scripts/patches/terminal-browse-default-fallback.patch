@@ -1,0 +1,25 @@
+--- a/static/terminal-specified-task.js
++++ b/static/terminal-specified-task.js
+@@ -356 +356 @@
+-async function loadTerminalSpecifiedTaskBrowsePath(pathValue) {
++async function loadTerminalSpecifiedTaskBrowsePath(pathValue, fallbackToDefault = false) {
+@@ -363,0 +364,2 @@
++  terminalSpecifiedTaskBrowseDisplayPath = "";
++  if (dom.pathSelected) dom.pathSelected.textContent = "";
+@@ -399,0 +402,3 @@
++    if (fallbackToDefault && requestPath && /(?:路径|目录)不存在/.test(String(error?.message || error))) {
++      return loadTerminalSpecifiedTaskBrowsePath("");
++    }
+@@ -413 +418 @@
+-  loadTerminalSpecifiedTaskBrowsePath(terminalSpecifiedTaskSourcePath);
++  return loadTerminalSpecifiedTaskBrowsePath(terminalSpecifiedTaskSourcePath, true);
+--- a/static/terminal.html
++++ b/static/terminal.html
+@@ -76 +76 @@
+-    <script defer src="/assets/terminal-specified-task.js?v=20260916a"></script>
++    <script defer src="/assets/terminal-specified-task.js?v=20260916b"></script>
+--- a/static/index.html
++++ b/static/index.html
+@@ -54 +54 @@
+-    <script defer src="/assets/terminal-specified-task.js?v=20260916a"></script>
++    <script defer src="/assets/terminal-specified-task.js?v=20260916b"></script>

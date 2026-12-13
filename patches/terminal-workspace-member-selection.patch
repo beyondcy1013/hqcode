@@ -1,0 +1,3 @@
+Group and child terminal rows now have independent checkboxes. Selecting a group
+selects all recoverable members; individual members can be removed before restore.
+Restore submits only the currently selected member session IDs.

@@ -1,0 +1,23 @@
+--- a/terminal-workspace-restores.js
++++ b/terminal-workspace-restores.js
+@@
+-  terminalWorkspaceRestoresItems.forEach((record) => {
++  const groupedRecords = new Map();
++  terminalWorkspaceRestoresItems.forEach((record) => {
++    const token = String(record.group_token || "").trim();
++    const key = token ? `group:${token}` : `session:${record.session_id}`;
++    const entry = groupedRecords.get(key) || { record, members: [] };
++    entry.members.push(record);
++    groupedRecords.set(key, entry);
++  });
++  groupedRecords.forEach(({ record, members }) => {
++    const restoreIds = members.filter((item) => !terminalWorkspaceRestoreDisabled(item)).map((item) => item.session_id);
+@@
+-    nameCell.textContent = record.name || record.session_id || "未命名";
++    nameCell.textContent = members.map((item) => item.name || item.session_id || "未命名").join("、");
+@@
+-    restoreButton.textContent = record.restore_count > 0 ? "已恢复" : "恢复";
++    restoreButton.textContent = record.group_token ? `恢复分组 (${restoreIds.length})` : (record.restore_count > 0 ? "已恢复" : "恢复");
+@@
+-      terminalRestoreWorkspaces([record.session_id]);
++      terminalRestoreWorkspaces(restoreIds);

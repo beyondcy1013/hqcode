@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.10.24 (2026-12-13)
+
+- Upgraded HQCode to the single-source 7-crate workspace architecture (`api_catalog_core`, `auth_core`, `codex_proxy_core`, `i18n_core`, `runtime_paths_core`, `settings_core`, `terminal_core`) with compile-time `hqcode-brand` isolation (`19900`, `hqcode_session`, `hqcode_*` tmux/systemd isolation, and `HQCODE_*` env defaults).
+- Added multi-language localization architecture: zero-dependency embedded JSON locale catalogs in `crates/i18n_core` (`locales/en.json` + `zh-CN`/`zh-TW`/`en`/`ja`/`ko` + `translate_with_vars`), generalized `registerPack` + `t(source, vars)` in `static/i18n.js`, incremental `scripts/i18n-audit.py --check-html` coverage gate (`1458/1458` HTML items), and expanded JS/backend English translations.
+- Synced upstream workspace features: unified task center, message feed basket & visibility-aware backoff polling, workspace scene snapshots, global quick search (`Ctrl+Shift+K` / `Alt+K`), runtime diagnostics, multi-state scheduled message delivery tracking, countdown close undo (`Ctrl+Alt+Z`), AGY quota scheduling, and responsive mobile tabs.
+- Aligned `.github/workflows/release.yml`, `install.sh`, and `install.ps1` for verified 5-platform releases (`linux-x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, `windows-x86_64`) with embedded `static/` assets and SHA-256 checksums.
+
 ## v0.2.0 (2026-11-25)
 
 - Added shared `hq_remote_connect` workspace crate: endpoint auto-discovery (`Public` / `Tailscale` / `LAN` / `Loopback`), one-time pairing tickets (`GET /pair` shell + `POST /api/remote/redeem` anti-prefetch burn), terminal + SVG QR rendering, and `0o600` paired-device registry with instant Cookie revocation (`401`).

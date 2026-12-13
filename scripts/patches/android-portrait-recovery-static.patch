@@ -1,0 +1,1001 @@
+# webClx Android one-way portrait recovery (2026-09-20)
+# Static target: /home/bin/webclx/static (source /static symlink).
+# Applicable base: tracked static assets at commit 49d8fa6^.
+# Scope: replace accidental bidirectional rotation with one-way portrait
+#        recovery and synchronize the terminal/mobile key cache keys.
+# Associated review: collab-20260920-p4fix
+# Replay from repository root against an unpatched 49d8fa6^ static baseline:
+#   patch -p1 --dry-run < scripts/patches/android-portrait-recovery-static.patch
+#   patch -p1 < scripts/patches/android-portrait-recovery-static.patch
+Files:
+  static/terminal.html
+  static/terminal.js
+  static/terminal-mobile-keys.js
+Cache:
+  terminal.js?v=20260920-portrait1
+  terminal-mobile-keys.js?v=20260920-portrait1
+Tests:
+  timeout --signal=KILL 30s node tests/android-client-contract.test.mjs
+--- a/static/terminal.html
++++ b/static/terminal.html
+@@ -31,67 +31,70 @@
+       });
+     </script>
+     <link rel="stylesheet" href="/assets/vendor/xterm.css?v=20260408d" />
+-      <link rel="stylesheet" href="/assets/styles-base.css?v=20260913a" />
+-    <link rel="stylesheet" href="/assets/styles-settings.css?v=20260724b" />
++    <link rel="stylesheet" href="/assets/styles-base.css?v=20260919roles2" />
++    <link rel="stylesheet" href="/assets/styles-settings.css?v=20260915a" />
+     <link rel="stylesheet" href="/assets/styles-auth.css?v=20260830c" />
+-    <link rel="stylesheet" href="/assets/styles-terminal.css?v=20260912c" />
+-    <link rel="stylesheet" href="/assets/styles-responsive.css?v=20260913a" />
++    <link rel="stylesheet" href="/assets/styles-terminal.css?v=20260919newgroup1" />
++    <link rel="stylesheet" href="/assets/styles-responsive.css?v=20260919height1" />
+     <style>
+       body.terminal-embedded-agent .terminal-page-nav { display: none; }
+       body.terminal-embedded-agent .terminal-page { min-height: 100dvh; }
+     </style>
+     <script defer src="/assets/abort-signal-compat.js?v=20260817a"></script>
+-    <script defer src="/assets/i18n.js?v=20260817b"></script>
++    <script defer src="/assets/dialog-backdrop-guard.js?v=20260916c"></script>
++    <script defer src="/assets/i18n.js?v=20260918message"></script>
+     <script defer src="/assets/vendor/xterm.js?v=20260408d"></script>
+     <script defer src="/assets/vendor/xterm-addon-fit.js?v=20260408d"></script>
+     <script defer src="/assets/terminal-selection-geometry.js?v=20260509b"></script>
+     <script defer src="/assets/terminal-cursor-guard.js?v=20260627a"></script>
+     <script defer src="/assets/terminal-ime-policy.js?v=20260516c"></script>
+     <script defer src="/assets/terminal-touch-selection-policy.js?v=20260803c"></script>
+-    <script defer src="/assets/terminal-resume-extract.js?v=20260825a"></script>
+-    <script defer src="/assets/terminal-settings.js?v=20260913a"></script>
+-    <script defer src="/assets/terminal-session-activity.js?v=20260904a"></script>
+-    <script defer src="/assets/terminal-session-storage.js?v=20260618a"></script>
+-    <script defer src="/assets/workspace-project-icons.js?v=20260904a"></script>
++    <script defer src="/assets/terminal-resume-extract.js?v=20260916b"></script>
++    <script defer src="/assets/terminal-settings.js?v=20260916groups3"></script>
++    <script defer src="/assets/terminal-session-activity.js?v=20260918groupcolor7nobubblewhite"></script>
++    <script defer src="/assets/terminal-session-storage.js?v=20260916groups3"></script>
++    <script defer src="/assets/workspace-project-icons.js?v=20260919manager1"></script>
+     <script defer src="/assets/terminal-common.js?v=20260813b"></script>
+-    <script defer src="/assets/specified-preset-actions.js?v=20260821c"></script>
+-    <script defer src="/assets/new-terminal.js?v=20260913a"></script>
++    <script defer src="/assets/specified-preset-actions.js?v=20260916a"></script>
++    <script defer src="/assets/new-terminal.js?v=20260916groups3"></script>
+     <script defer src="/assets/terminal-session-cache.js?v=20260814a"></script>
+     <script defer src="/assets/terminal-shell-settings.js?v=20260913a"></script>
+-    <script defer src="/assets/terminal-paste.js?v=20260904b"></script>
+-    <script defer src="/assets/terminal-dialogs.js?v=20260913a"></script>
+-    <script defer src="/assets/terminal-focus-selection.js?v=20260912e"></script>
++    <script defer src="/assets/terminal-paste.js?v=20260916a"></script>
++    <script defer src="/assets/terminal-dialogs.js?v=20260919roles2"></script>
++    <script defer src="/assets/terminal-focus-selection.js?v=20260913a"></script>
+     <script defer src="/assets/terminal-resume-agent.js?v=20260906a"></script>
+-    <script defer src="/assets/terminal-input-transport.js?v=20260911a"></script>
++    <script defer src="/assets/terminal-input-transport.js?v=20260916a"></script>
+     <script defer src="/assets/terminal-synchronized-output.js?v=20260805a"></script>
+     <script defer src="/assets/terminal-codex-status-output.js?v=20260726c"></script>
+-    <script defer src="/assets/terminal-output-scroll.js?v=20260912c"></script>
++    <script defer src="/assets/terminal-output-scroll.js?v=20260913a"></script>
+ <script defer src="/assets/terminal-quota.js?v=20260905c"></script>
+-    <script defer src="/assets/terminal-command-quickstart.js?v=20260901a"></script>
+-    <script defer src="/assets/terminal-tools.js?v=20260816a"></script>
++    <script defer src="/assets/terminal-command-quickstart.js?v=20260915b"></script>
++    <script defer src="/assets/terminal-tools.js?v=20260916a"></script>
+     <script defer src="/assets/terminal-android-select-menu.js?v=20260804b"></script>
+     <script defer src="/assets/terminal-server-switch.js?v=20260830a"></script>
+     <script defer src="/assets/terminal-server-probe.js?v=20260805c"></script>
+-    <script defer src="/assets/terminal-specified-task.js?v=20260905a"></script>
+-    <script defer src="/assets/terminal-future-tasks.js?v=20260905a"></script>
+-    <script defer src="/assets/terminal-multi-model-advisor.js?v=20260822a"></script>
+-    <script defer src="/assets/terminal-multi-terminal-discussion.js?v=20260829a"></script>
+-    <script defer src="/assets/terminal-tool-actions.js?v=20260911a"></script>
+-    <script defer src="/assets/terminal-settings-loader.js?v=20260913a"></script>
++    <script defer src="/assets/terminal-specified-task.js?v=20260919group3"></script>
++    <script defer src="/assets/terminal-future-tasks.js?v=20260916a"></script>
++    <script defer src="/assets/terminal-multi-model-advisor.js?v=20260919group1"></script>
++    <script defer src="/assets/terminal-multi-terminal-discussion.js?v=20260919group1"></script>
++    <script defer src="/assets/terminal-workspace-restores.js?v=20260918a"></script>
++    <script defer src="/assets/terminal-tool-actions.js?v=20260917-workflow-path"></script>
++    <script defer src="/assets/terminal-settings-loader.js?v=20260904a"></script>
+     <script defer src="/assets/terminal-cursor-correction.js?v=20260830b"></script>
+-    <script defer src="/assets/terminal-navigation-layout.js?v=20260821f"></script>
+-    <script defer src="/assets/terminal-session-render.js?v=20260913a"></script>
++    <script defer src="/assets/terminal-navigation-layout.js?v=20260919height1"></script>
++    <script defer src="/assets/terminal-session-render.js?v=20260919manager2"></script>
+     <script defer src="/assets/terminal-auto-continue.js?v=20260828b"></script>
+-    <script defer src="/assets/terminal-sessions.js?v=20260830a"></script>
++    <script defer src="/assets/terminal-sessions.js?v=20260919roles2"></script>
+     <script defer src="/assets/terminal-preset-extraction.js?v=20260727a"></script>
+-    <script defer src="/assets/terminal-mobile-keys.js?v=20260905a"></script>
++    <script defer src="/assets/terminal-mobile-keys.js?v=20260920-portrait1"></script>
+     <script defer src="/assets/terminal-designate-preset.js?v=20260829a"></script>
+     <script defer src="/assets/terminal-permanent-preset-switch.js?v=20260801a"></script>
+     <script defer src="/assets/terminal-in-place-preset-switch.js?v=20260905a"></script>
+-    <script defer src="/assets/terminal-layout-connection.js?v=20260911a"></script>
++    <script defer src="/assets/terminal-layout-connection.js?v=20260918-session-reflow"></script>
+     <script defer src="/assets/terminal-preconnect.js?v=20260814a"></script>
+-    <script defer src="/assets/terminal.js?v=20260912d"></script>
++    <script defer src="/assets/terminal.js?v=20260920-portrait1"></script>
+     <script defer src="/assets/terminal-work-agent.js?v=20260728a"></script>
++    <script defer src="/assets/app-unified-tasks.js?v=20260916a"></script>
+   </head>
+   <body class="app-shell terminal-body">
+     <script>
+@@ -205,6 +208,105 @@
+         </form>
+       </dialog>
+
++      <dialog id="terminal-group-dialog" class="terminal-rename-dialog" aria-labelledby="terminal-group-dialog-title">
++        <form id="terminal-group-form" class="terminal-rename-dialog-form">
++          <div class="panel-head wide">
++            <div>
++              <p class="section-label">终端管理</p>
++              <h2 id="terminal-group-dialog-title">群组终端管理</h2>
++            </div>
++          </div>
++          <div class="terminal-group-sort-tabs" role="tablist" aria-label="列表排序方式">
++            <button
++              type="button"
++              class="terminal-group-sort-tab is-active"
++              data-sort-mode=""
++              role="tab"
++              aria-selected="true"
++            >终端顺序</button>
++            <button
++              type="button"
++              class="terminal-group-sort-tab"
++              data-sort-mode="name-asc"
++              role="tab"
++              aria-selected="false"
++            >名称升序</button>
++            <button
++              type="button"
++              class="terminal-group-sort-tab"
++              data-sort-mode="name-desc"
++              role="tab"
++              aria-selected="false"
++            >名称倒序</button>
++          </div>
++          <p id="terminal-group-token-display" class="session-group-help" hidden></p>
++          <label class="terminal-group-color-option">
++            <span>分组颜色</span>
++            <input
++              id="terminal-group-color"
++              type="color"
++              value="#4f8cff"
++              aria-describedby="terminal-group-color-value"
++            >
++            <code id="terminal-group-color-value">#4f8cff</code>
++          </label>
++          <label class="terminal-group-name-option">
++            <span>分组名称</span>
++            <input
++              id="terminal-group-name"
++              class="text-input"
++              type="text"
++              maxlength="32"
++              autocomplete="off"
++              spellcheck="false"
++              placeholder="可选，用于终端消息里识别这个分组"
++            />
++          </label>
++          <label class="terminal-group-fixed-order-option">
++            <input id="terminal-group-fixed-order" type="checkbox">
++            <span>固定组内顺序</span>
++          </label>
++          <div
++            id="terminal-group-session-list"
++            class="terminal-group-session-list"
++            role="group"
++            aria-label="选择并调整要一起跟随的终端"
++          ></div>
++          <p class="session-group-help">勾选成员后为每个终端指定角色：每组一名管理者负责计划和派发任务，其余成员为执行者或复核者；把某个终端设为管理者时，原管理者会自动改为执行者。点击成员行里的「改名」可修改该终端名称。</p>
++          <div class="terminal-group-order-actions">
++            <button id="terminal-group-move-up" class="button secondary" type="button">上移</button>
++            <button id="terminal-group-move-down" class="button secondary" type="button">下移</button>
++          </div>
++          <div
++            id="terminal-group-dialog-status"
++            class="inline-status"
++            data-tone="muted"
++            role="status"
++            aria-live="polite"
++            hidden
++          ></div>
++          <div class="toolbar dialog-actions">
++            <button class="button primary" type="submit">保存编组</button>
++            <button id="terminal-group-cancel" class="button secondary" type="button">取消</button>
++          </div>
++        </form>
++      </dialog>
++
++      <dialog id="terminal-group-manager-dialog" class="terminal-rename-dialog" aria-labelledby="terminal-group-manager-title">
++        <form id="terminal-group-manager-form" class="terminal-rename-dialog-form">
++          <div class="panel-head wide"><div><p class="section-label">终端管理</p><h2 id="terminal-group-manager-title">修改成员终端名</h2></div></div>
++          <p id="terminal-group-manager-target" class="session-group-help"></p>
++          <label class="terminal-group-name-option"><span>终端名称</span>
++            <input id="terminal-group-manager-rename-input" class="text-input" type="text" maxlength="80" autocomplete="off" spellcheck="false">
++          </label>
++          <div id="terminal-group-manager-status" class="inline-status" data-tone="muted" role="status" aria-live="polite" hidden></div>
++          <div class="toolbar dialog-actions">
++            <button class="button primary" type="submit">保存并通知</button>
++            <button id="terminal-group-manager-cancel" class="button secondary" type="button">取消</button>
++          </div>
++        </form>
++      </dialog>
++
+       <main id="terminal-workspace" class="terminal-layout terminal-layout-single">
+         <section class="panel terminal-panel">
+           <div class="terminal-scroll-shell">
+@@ -404,9 +506,10 @@
+                 <option value="open_agents_doc">文档</option>
+                 <option value="permanent_switch_preset">永久</option>
+                 <option value="open_specified_task">临时</option>
+-                <option value="open_future_tasks">未来任务</option>
+-                <option value="open_multi_model_advisor">多模型建议</option>
+-                <option value="open_multi_terminal_discussion">多终端讨论</option>
++        <option value="open_future_tasks">未来任务</option>
++        <option value="open_workspace_restores">恢复终端</option>
++        <option value="open_multi_model_advisor">群组建议</option>
++                <option value="open_multi_terminal_discussion">群组讨论</option>
+                 <option value="designate_preset_fork">临时/新终端/fork</option>
+                 <option value="designate_preset_resume">临时/新终端/resume</option>
+                 <option value="switch_preset_in_terminal">临时/原地/resume</option>
+@@ -563,8 +666,9 @@
+         <button type="button" role="menuitem" data-project-action="permanent_switch_preset">永久</button>
+         <button type="button" role="menuitem" data-project-action="open_specified_task">临时</button>
+         <button type="button" role="menuitem" data-project-action="open_future_tasks">未来任务</button>
+-        <button type="button" role="menuitem" data-project-action="open_multi_model_advisor">多模型建议</button>
+-        <button type="button" role="menuitem" data-project-action="open_multi_terminal_discussion">多终端讨论</button>
++        <button type="button" role="menuitem" data-project-action="open_workspace_restores">恢复终端</button>
++        <button type="button" role="menuitem" data-project-action="open_multi_model_advisor">群组建议</button>
++        <button type="button" role="menuitem" data-project-action="open_multi_terminal_discussion">群组讨论</button>
+         <button type="button" role="menuitem" data-project-action="designate_preset_fork">临时/新终端/fork</button>
+         <button type="button" role="menuitem" data-project-action="designate_preset_resume">临时/新终端/resume</button>
+         <button type="button" role="menuitem" data-project-action="switch_preset_in_terminal">临时/原地/resume</button>
+@@ -606,11 +710,11 @@
+           class="terminal-tools-action terminal-orientation-recovery"
+           type="button"
+           role="menuitem"
+-          data-action="rotate_screen"
+-          aria-label="旋转屏幕"
+-          title="旋转屏幕"
++          data-action="restore_portrait"
++          aria-label="恢复竖屏"
++          title="恢复竖屏"
+           hidden
+-        >旋转屏幕</button>
++        >恢复竖屏</button>
+         <label class="terminal-tools-option terminal-function-command-toggle">
+           <input id="terminal-system-keyboard-checkbox" class="terminal-tools-switch" type="checkbox" role="switch" />
+           <span>系统键盘</span>
+@@ -701,6 +805,24 @@
+             aria-label="切换终端排序，首次按工作区"
+             title="依次按工作区、Agent 类型、状态排序"
+           >切换终端排序</button>
++          <button
++            type="button"
++            class="terminal-tools-action"
++            id="terminal-reflow-current-session"
++            data-action="reflow_current_session"
++            role="menuitem"
++            aria-label="按当前手机宽度重排当前终端"
++            title="把当前终端宽度强制同步为手机可容纳的列数，并清除横向拖动"
++          >重排当前终端</button>
++          <button type="button" class="terminal-tools-action" id="terminal-group-sessions"
++            data-action="set_terminal_group_token" role="menuitem">终端分组</button>
++          <button type="button" class="terminal-tools-action" id="terminal-group-restore"
++            role="menuitem">恢复分组</button>
++          <button type="button" class="terminal-tools-action" id="terminal-exit-group"
++            data-action="exit_terminal_group" role="menuitem">退出分组</button>
++          <button type="button" class="terminal-tools-action" id="terminal-message-open"
++            role="menuitem" aria-label="向一个或多个终端发送消息"
++            title="按终端名或整组选择目标，向它们的 Agent 发送消息">终端消息</button>
+         </span>
+         <label class="terminal-tools-option">
+           <input id="session-detail-toggle" type="checkbox" role="menuitemcheckbox" />
+@@ -877,6 +999,54 @@
+         </form>
+       </dialog>
+
++      <dialog
++        id="terminal-workspace-restores-dialog"
++        class="auth-import-dialog terminal-workspace-restores-dialog"
++        aria-labelledby="terminal-workspace-restores-title"
++      >
++        <form
++          id="terminal-workspace-restores-form"
++          class="auth-import-form terminal-workspace-restores-form"
++          method="dialog"
++        >
++          <div class="panel-head wide">
++            <div>
++              <p class="section-label">项目管理</p>
++              <h2 id="terminal-workspace-restores-title">恢复终端</h2>
++            </div>
++          </div>
++          <p
++            id="terminal-workspace-restores-status"
++            class="inline-status"
++            data-tone="muted"
++            role="status"
++            aria-live="polite"
++          ></p>
++          <div id="terminal-workspace-restores-table-wrap" class="terminal-workspace-restores-table-wrap">
++            <table class="terminal-workspace-restores-table">
++              <thead>
++                <tr>
++                  <th scope="col"><input id="terminal-workspace-restore-all" type="checkbox" aria-label="全选终端" /></th>
++                  <th scope="col">Agent</th>
++                  <th scope="col">终端</th>
++                  <th scope="col">分组</th>
++                  <th scope="col">目录</th>
++                  <th scope="col">更新时间</th>
++                  <th scope="col">操作</th>
++                </tr>
++              </thead>
++              <tbody id="terminal-workspace-restores-tbody"></tbody>
++            </table>
++          </div>
++          <div class="toolbar dialog-actions">
++            <button id="terminal-workspace-restore-selected" class="button primary" type="button">恢复选中</button>
++            <button id="terminal-workspace-restore-all-button" class="button secondary" type="button">全部恢复</button>
++            <button id="terminal-workspace-restores-refresh" class="button secondary" type="button">刷新</button>
++            <button id="terminal-workspace-restores-close" class="button secondary" type="button">关闭</button>
++          </div>
++        </form>
++      </dialog>
++
+      <dialog
+        id="terminal-specified-task-dialog"
+        class="auth-import-dialog terminal-specified-task-dialog"
+@@ -928,12 +1098,16 @@
+              <span>Claude</span>
+            </label>
+            <label>
++             <input type="radio" name="terminal-specified-task-agent" value="codebuddy" />
++             <span>CodeBuddy</span>
++           </label>
++           <label>
+              <input type="radio" name="terminal-specified-task-agent" value="agy" />
+              <span>agy</span>
+            </label>
+            <label>
+              <input type="radio" name="terminal-specified-task-agent" value="other" />
+-             <span>其它终端</span>
++             <span>其它</span>
+            </label>
+          </fieldset>
+
+@@ -1024,12 +1198,59 @@
+            </label>
+            </fieldset>
+
+-           <label class="terminal-specified-task-option">
+-             <input id="terminal-specified-task-auto-compact" type="checkbox" checked />
+-             <span>自动压缩</span>
+-           </label>
++          <label class="terminal-specified-task-option">
++            <input id="terminal-specified-task-auto-compact" type="checkbox" checked />
++            <span>自动压缩</span>
++          </label>
+
+-           <label
++          <label
++            id="terminal-specified-task-group-field"
++            class="terminal-specified-task-option terminal-specified-task-group-option"
++          >
++            <input id="terminal-specified-task-join-group" type="checkbox" />
++            <span>加入当前群组</span>
++            <select
++              id="terminal-specified-task-group"
++              class="text-input"
++              aria-label="指定当前群组"
++              disabled
++            >
++              <option value="">没有可用群组</option>
++            </select>
++            <select
++              id="terminal-specified-task-group-role"
++              class="text-input"
++              aria-label="新终端角色"
++              disabled
++            >
++              <option value="executor">执行者</option>
++              <option value="manager">管理者</option>
++              <option value="reviewer">复核者</option>
++            </select>
++          </label>
++
++          <label
++            id="terminal-specified-task-new-group-field"
++            class="terminal-specified-task-option terminal-specified-task-group-option"
++          >
++            <input id="terminal-specified-task-new-group" type="checkbox" />
++            <span>自组群</span>
++            <label class="terminal-specified-task-new-group-count" title="自组群终端数量">
++              <span>数量</span>
++              <input
++                id="terminal-specified-task-new-group-count"
++                class="text-input"
++                type="number"
++                min="2"
++                max="8"
++                step="1"
++                value="2"
++                disabled
++              />
++            </label>
++          </label>
++
++          <label
+              id="terminal-specified-task-session-id-field"
+              class="terminal-specified-task-field"
+              hidden
+@@ -1152,7 +1373,7 @@
+          <div class="panel-head wide">
+            <div>
+              <p class="section-label">只读讨论</p>
+-             <h2 id="terminal-multi-model-advisor-title">多模型建议</h2>
++             <h2 id="terminal-multi-model-advisor-title">群组建议</h2>
+            </div>
+            <span id="terminal-multi-model-advisor-path" class="mono-text terminal-specified-task-path"></span>
+          </div>
+@@ -1192,7 +1413,7 @@
+          <div class="panel-head wide">
+            <div>
+              <p class="section-label">协作讨论</p>
+-             <h2 id="terminal-multi-terminal-discussion-title">多终端讨论</h2>
++             <h2 id="terminal-multi-terminal-discussion-title">群组讨论</h2>
+            </div>
+            <span id="terminal-multi-terminal-discussion-path" class="mono-text terminal-specified-task-path"></span>
+          </div>
+@@ -1220,6 +1441,47 @@
+      </dialog>
+
+      <dialog
++       id="terminal-message-dialog"
++       class="auth-import-dialog terminal-specified-task-dialog terminal-multi-model-advisor-dialog"
++       aria-labelledby="terminal-message-title"
++     >
++       <form id="terminal-message-form" class="auth-import-form terminal-specified-task-form">
++         <div class="panel-head wide">
++           <div>
++             <p class="section-label">终端消息</p>
++             <h2 id="terminal-message-title">发送终端消息</h2>
++           </div>
++           <span id="terminal-message-selected" class="mono-text terminal-specified-task-path">未选择目标</span>
++         </div>
++         <label class="terminal-specified-task-field terminal-multi-model-advisor-task-field">
++           <span>消息内容</span>
++           <textarea id="terminal-message-text" class="dialog-textarea terminal-specified-task-text" maxlength="65536" required spellcheck="false"></textarea>
++         </label>
++         <fieldset class="terminal-multi-model-advisor-group">
++           <legend>目标终端（勾选，或按整组选中）</legend>
++           <div id="terminal-message-group-actions" class="terminal-message-group-actions"></div>
++           <div id="terminal-message-targets" class="terminal-multi-model-advisor-options terminal-message-targets">正在读取终端…</div>
++         </fieldset>
++         <div class="terminal-multi-model-advisor-controls">
++           <label class="terminal-message-option">
++             <input id="terminal-message-identify" type="checkbox" checked />
++             <span>附带发送方终端名</span>
++           </label>
++           <label class="terminal-message-option">
++             <input id="terminal-message-verify" type="checkbox" checked />
++             <span>等待 Agent 确认投递</span>
++           </label>
++         </div>
++         <div id="terminal-message-status" class="inline-status terminal-specified-task-status" role="status" aria-live="polite" hidden></div>
++         <pre id="terminal-message-result" class="terminal-specified-task-result" tabindex="0" hidden></pre>
++         <div class="toolbar dialog-actions">
++           <button id="terminal-message-close" class="button secondary" type="button">关闭</button>
++           <button id="terminal-message-send" class="button primary" type="submit">发送消息</button>
++         </div>
++       </form>
++     </dialog>
++
++     <dialog
+        id="terminal-specified-task-path-dialog"
+        class="auth-import-dialog terminal-specified-task-path-dialog"
+        aria-labelledby="terminal-specified-task-path-title"
+@@ -1596,6 +1858,154 @@
+           </div>
+         </form>
+       </dialog>
++
++      <dialog id="terminal-scheduled-tasks-dialog" class="terminal-scheduled-tasks-dialog" aria-labelledby="terminal-scheduled-tasks-title">
++        <form method="dialog" class="terminal-scheduled-tasks-form">
++          <div class="panel-head wide">
++            <p class="section-label">定时</p>
++            <h2 id="terminal-scheduled-tasks-title">定时任务统一管理器</h2>
++          </div>
++          <p id="unified-task-create-status" class="inline-status" data-tone="muted" hidden></p>
++          <div id="unified-task-form-card" class="settings-card settings-card-wide settings-card-tight" hidden>
++            <div class="unified-task-form">
++              <label class="field">
++                <span class="field-label">任务类型</span>
++                <select id="unified-task-type" class="text-input">
++                  <option value="paste">粘贴消息</option>
++                  <option value="command">执行命令</option>
++                  <option value="continue">发送继续</option>
++                  <option value="preset-test">预设 API 测试</option>
++                </select>
++              </label>
++              <label class="field unified-terminal-task-field">
++                <span class="field-label">发送目标</span>
++                <select id="unified-task-target-mode" class="text-input">
++                  <option value="existing">发送到现有终端</option>
++                  <option value="new">新建终端</option>
++                </select>
++              </label>
++              <label class="field unified-terminal-task-field" id="unified-task-terminal-field">
++                <span class="field-label">目标终端</span>
++                <select id="unified-task-terminal" class="text-input">
++                  <option value="">加载中...</option>
++                </select>
++              </label>
++              <div class="field hidden unified-terminal-task-field" id="unified-task-workdir-field">
++                <span class="field-label">工作目录</span>
++                <div class="unified-task-workdir-row">
++                  <input id="unified-task-workdir" class="text-input" type="text" list="unified-task-workdir-suggestions" placeholder="输入或选择工作目录" autocomplete="off" spellcheck="false" />
++                  <datalist id="unified-task-workdir-suggestions"></datalist>
++                  <button id="unified-task-workdir-browse" class="button secondary" type="button" title="浏览选择路径">...</button>
++                </div>
++              </div>
++              <label class="field unified-terminal-task-field" id="unified-task-terminal-schedule-field">
++                <span class="field-label">发送时间</span>
++                <div class="unified-task-schedule-row">
++                  <select id="unified-task-schedule-mode" class="text-input">
++                    <option value="delay">延迟</option>
++                    <option value="datetime">指定时间</option>
++                  </select>
++                  <input id="unified-task-delay-value" class="text-input" type="number" min="1" step="1" value="5" placeholder="延迟数值" />
++                  <select id="unified-task-delay-unit" class="text-input">
++                    <option value="seconds">秒</option>
++                    <option value="minutes" selected>分钟</option>
++                    <option value="hours">小时</option>
++                  </select>
++                  <input id="unified-task-datetime" class="text-input hidden" type="datetime-local" />
++                </div>
++              </label>
++              <label class="field field-full unified-terminal-task-field" id="unified-task-text-field">
++                <span class="field-label">消息内容</span>
++                <input id="unified-task-text" class="text-input" type="text" placeholder="输入要定时发送的内容..." autocomplete="off" spellcheck="false" />
++              </label>
++              <div class="field field-full unified-task-send-enter-row unified-terminal-task-field" id="unified-task-send-enter-field">
++                <label class="toggle-row">
++                  <input id="unified-task-send-enter" type="checkbox" checked />
++                  <span class="field-label">自动回车提交</span>
++                </label>
++              </div>
++              <label class="field hidden unified-preset-test-field">
++                <span class="field-label">任务名称</span>
++                <input id="unified-task-preset-name" class="text-input" type="text" placeholder="如：每日检查主 API" autocomplete="off" />
++              </label>
++              <label class="field hidden unified-preset-test-field">
++                <span class="field-label">预设类型</span>
++                <select id="unified-task-preset-kind" class="text-input">
++                  <option value="api">API 预设 (Codex)</option>
++                  <option value="claude">Claude 预设</option>
++                </select>
++              </label>
++              <label class="field hidden unified-preset-test-field">
++                <span class="field-label">目标预设</span>
++                <select id="unified-task-preset-id" class="text-input">
++                  <option value="">加载中...</option>
++                </select>
++              </label>
++              <label class="field hidden unified-preset-test-field">
++                <span class="field-label">调度周期</span>
++                <select id="unified-task-preset-schedule-type" class="text-input">
++                  <option value="daily">每天</option>
++                  <option value="weekly">每周</option>
++                  <option value="interval">固定间隔</option>
++                </select>
++              </label>
++              <label class="field hidden unified-preset-test-field" id="unified-task-preset-time-field">
++                <span class="field-label">执行时间</span>
++                <input id="unified-task-preset-time" class="text-input" type="time" value="09:00" />
++              </label>
++              <div class="field hidden unified-preset-test-field" id="unified-task-preset-weekday-field">
++                <span class="field-label">星期（可多选）</span>
++                <div class="weekday-checkbox-group" id="unified-task-preset-weekdays">
++                  <label class="weekday-chip"><input type="checkbox" value="1" /><span>一</span></label>
++                  <label class="weekday-chip"><input type="checkbox" value="2" /><span>二</span></label>
++                  <label class="weekday-chip"><input type="checkbox" value="3" /><span>三</span></label>
++                  <label class="weekday-chip"><input type="checkbox" value="4" /><span>四</span></label>
++                  <label class="weekday-chip"><input type="checkbox" value="5" /><span>五</span></label>
++                  <label class="weekday-chip"><input type="checkbox" value="6" /><span>六</span></label>
++                  <label class="weekday-chip"><input type="checkbox" value="0" /><span>日</span></label>
++                </div>
++              </div>
++              <label class="field hidden unified-preset-test-field" id="unified-task-preset-interval-field">
++                <span class="field-label">间隔（分钟）</span>
++                <input id="unified-task-preset-interval" class="text-input" type="number" min="1" step="1" value="60" placeholder="60 表示每小时" />
++              </label>
++              <div class="field field-full unified-task-send-enter-row hidden unified-preset-test-field">
++                <label class="toggle-row">
++                  <input id="unified-task-preset-enabled" type="checkbox" checked />
++                  <span class="field-label">启用循环测试</span>
++                </label>
++              </div>
++              <div class="toolbar unified-task-actions">
++                <button id="unified-task-create-btn" class="button primary" type="button">创建任务</button>
++                <button id="unified-task-clear-btn" class="button secondary" type="button">清空</button>
++              </div>
++            </div>
++          </div>
++          <p id="unified-task-list-status" class="inline-status" data-tone="muted">尚未读取。</p>
++          <div class="unified-task-table-wrap">
++            <table class="entry-table unified-task-table">
++              <thead>
++                <tr>
++                  <th scope="col">类型</th>
++                  <th scope="col">终端</th>
++                  <th scope="col">执行时间</th>
++                  <th scope="col">剩余</th>
++                  <th scope="col">操作</th>
++                  <th scope="col">内容</th>
++                </tr>
++              </thead>
++              <tbody id="unified-task-list">
++                <tr><td colspan="6">尚未读取。</td></tr>
++              </tbody>
++            </table>
++          </div>
++          <div class="toolbar dialog-actions">
++            <button id="unified-task-new-btn" class="button primary" type="button">新建</button>
++            <button id="unified-task-refresh" class="button secondary" type="button">刷新</button>
++            <button class="button secondary" type="submit">关闭</button>
++          </div>
++        </form>
++      </dialog>
+     </div>
+   </body>
+ </html>
+--- a/static/terminal.js
++++ b/static/terminal.js
+@@ -6,6 +6,7 @@
+ const TERMINAL_AUTO_COMPACT_STORAGE_KEY = "webclx:terminal-auto-compact-sessions";
+ const TERMINAL_AUTO_COMPACT_STATUS_STORAGE_KEY = "webclx:terminal-auto-compact-status";
+ const TERMINAL_AUTO_COMPACT_LAST_SENT_STORAGE_KEY = "webclx:terminal-auto-compact-last-sent";
++const TERMINAL_SESSION_REFLOW_STORAGE_KEY = "webclx:terminal-session-reflow-sessions";
+ const TERMINAL_SESSION_DETAILS_STORAGE_KEY = "webclx:terminal-session-details";
+ const TERMINAL_SESSION_AGENT_STORAGE_KEY = "webclx:terminal-session-agent";
+ const TERMINAL_AUTO_CONTINUE_SCHEDULE_ACK_STORAGE_KEY =
+@@ -229,6 +230,26 @@
+   }
+ }
+
++function readStoredTerminalSessionReflowIds() {
++  try {
++    const parsed = JSON.parse(window.localStorage.getItem(TERMINAL_SESSION_REFLOW_STORAGE_KEY) || "[]");
++    return new Set(Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string" && id.trim()) : []);
++  } catch {
++    return new Set();
++  }
++}
++
++function storeTerminalSessionReflowIds(sessionIds) {
++  try {
++    window.localStorage.setItem(
++      TERMINAL_SESSION_REFLOW_STORAGE_KEY,
++      JSON.stringify(Array.from(sessionIds)),
++    );
++  } catch {
++    // Keep the current terminal usable when storage is unavailable.
++  }
++}
++
+ function readStoredTerminalAutoCompactStatusSessionIds() {
+   try {
+     const parsed = JSON.parse(window.localStorage.getItem(TERMINAL_AUTO_COMPACT_STATUS_STORAGE_KEY) || "[]");
+@@ -445,6 +466,7 @@
+   terminalAutoContinueIntervalSeconds: DEFAULT_TERMINAL_AUTO_CONTINUE_INTERVAL_SECONDS,
+   terminalCompletionBellEnabled: true,
+   terminalWideMode: readStoredTerminalWideMode(),
++  terminalSessionReflowIds: readStoredTerminalSessionReflowIds(),
+   showSessionDetails: readStoredTerminalSessionDetails(),
+   showSessionAgent: readStoredTerminalSessionAgent(),
+   autoContinueOnError: readStoredTerminalAutoContinueOnError(),
+@@ -500,10 +522,24 @@
+ const sessionRenamePresetsEl = document.getElementById("session-rename-presets");
+ const sessionRenameCancelButton = document.getElementById("session-rename-cancel");
+ const terminalRenameDialogStatusEl = document.getElementById("terminal-rename-dialog-status");
+-let sessionRenameDialogPointerDownTarget = null;
+-let sessionRenameDialogPointerUpTarget = null;
+-let sessionRenameDialogPointerDownCanceled = false;
+-
++const terminalGroupDialogEl = document.getElementById("terminal-group-dialog");
++const terminalGroupFormEl = document.getElementById("terminal-group-form");
++const terminalGroupSessionListEl = document.getElementById("terminal-group-session-list");
++const terminalGroupCancelButton = document.getElementById("terminal-group-cancel");
++const terminalGroupDialogStatusEl = document.getElementById("terminal-group-dialog-status");
++const terminalGroupMoveUpButton = document.getElementById("terminal-group-move-up");
++const terminalGroupMoveDownButton = document.getElementById("terminal-group-move-down");
++const terminalGroupFixedOrderEl = document.getElementById("terminal-group-fixed-order");
++const terminalGroupNameEl = document.getElementById("terminal-group-name");
++const terminalGroupColorEl = document.getElementById("terminal-group-color");
++const terminalGroupColorValueEl = document.getElementById("terminal-group-color-value");
++const terminalGroupSortTabs = Array.from(document.querySelectorAll(".terminal-group-sort-tab"));
++const terminalGroupManagerDialog = document.getElementById("terminal-group-manager-dialog");
++const terminalGroupManagerForm = document.getElementById("terminal-group-manager-form");
++const terminalGroupManagerTarget = document.getElementById("terminal-group-manager-target");
++const terminalGroupManagerInput = document.getElementById("terminal-group-manager-rename-input");
++const terminalGroupManagerStatus = document.getElementById("terminal-group-manager-status");
++const terminalGroupManagerCancelButton = document.getElementById("terminal-group-manager-cancel");
+ function syncCreateSessionButton() {
+   if (!createSessionButton) {
+     return;
+@@ -884,6 +920,14 @@
+ }
+
+ function updateSessionIdleState(sessionId, idle) {
++  const source = state.sessions.find((session) => session.id === sessionId);
++  const groupToken = String(source?.group_token || "");
++  if (idle && groupToken) {
++    state.sessions = state.sessions.map((session) => (
++      session.group_token === groupToken ? { ...session, idle: true } : session
++    ));
++    return;
++  }
+   state.sessions = state.sessions.map((session) =>
+     session.id === sessionId ? { ...session, idle: Boolean(idle) } : session,
+   );
+@@ -1433,6 +1477,15 @@
+   }
+ });
+ terminalHost.addEventListener("contextmenu", handleTerminalContextMenuSelection);
++// xterm.js converts wheel input into injected up/down arrow keys while a TUI
++// owns the alternate buffer, which made the Codex/Claude input box flip
++// through history on wheel scroll. Intercept at the host boundary in capture
++// phase before xterm sees the event (see terminal-output-scroll.js).
++terminalHost.addEventListener("wheel", blockTerminalAlternateBufferWheelHistory, {
++  passive: false,
++  capture: true,
++});
++
+ document.addEventListener("pointerdown", closeTerminalContextMenuFromOutside, true);
+ document.addEventListener("keydown", handleTerminalContextMenuKeydown, true);
+ window.addEventListener("blur", closeTerminalContextMenu);
+@@ -1590,6 +1643,8 @@
+ terminalToolMenuBodyEl?.addEventListener("click", handleTerminalToolMenuClick);
+ terminalToolMenuBackEl?.addEventListener("click", navigateTerminalToolMenuBack);
+ bindTerminalSpecifiedTaskDialog();
++bindTerminalFutureTasksDialog();
++bindTerminalWorkspaceRestoresDialog();
+
+ if (terminalQuotaRefreshBtnEl) {
+   terminalQuotaRefreshBtnEl.addEventListener("click", () => {
+@@ -1808,21 +1863,21 @@
+     return;
+   }
+   const bridge = androidScreenOrientationBridge();
+-  terminalOrientationToggleButton.hidden = !bridge;
++  const mode = bridge ? bridge.getScreenOrientation() : "portrait";
++  const needsRecovery = mode !== "portrait";
++  terminalOrientationToggleButton.hidden = !bridge || !needsRecovery;
+ }
+
+-function rotateTerminalScreenOrientation() {
++function restoreTerminalPortraitOrientation() {
+   const bridge = androidScreenOrientationBridge();
+   if (!bridge) {
+     return;
+   }
+-  const isLandscape = window.matchMedia("(orientation: landscape)").matches;
+-  const target = isLandscape ? "portrait" : "landscape";
+-  if (bridge.setScreenOrientation(target)) {
++  if (bridge.setScreenOrientation("portrait")) {
+     syncTerminalOrientationButton();
+-    updateStatus(target === "portrait" ? "已切换为竖屏。" : "已切换为横屏。", "ok");
++    updateStatus("已恢复竖屏。", "ok");
+   } else {
+-    updateStatus("无法旋转屏幕。", "error");
++    updateStatus("恢复竖屏失败。", "error");
+   }
+ }
+
+@@ -2290,6 +2345,7 @@
+ }
+
+ if (idleSessionSelectEl) {
++  enhanceWorkspaceIconSelect(idleSessionSelectEl, () => state.terminalWorkspaceIconPath);
+   bindSessionActivitySafeSelect(idleSessionSelectEl);
+   idleSessionSelectEl.addEventListener("change", () => {
+     const sessionId = idleSessionSelectEl.value;
+@@ -2312,17 +2368,6 @@
+ }
+
+ if (sessionRenameDialogEl) {
+-  sessionRenameDialogEl.addEventListener("pointerdown", (event) => {
+-    sessionRenameDialogPointerDownTarget = event.target;
+-    sessionRenameDialogPointerDownCanceled = false;
+-  }, true);
+-  sessionRenameDialogEl.addEventListener("pointercancel", () => {
+-    sessionRenameDialogPointerDownCanceled = true;
+-    sessionRenameDialogPointerUpTarget = null;
+-  }, true);
+-  sessionRenameDialogEl.addEventListener("pointerup", (event) => {
+-    sessionRenameDialogPointerUpTarget = event.target;
+-  }, true);
+   sessionRenameDialogEl.addEventListener("cancel", (event) => {
+     event.preventDefault();
+     closeSessionRenameEditor();
+@@ -2330,17 +2375,6 @@
+   sessionRenameDialogEl.addEventListener("submit", (event) => {
+     event.preventDefault();
+   }, true);
+-  sessionRenameDialogEl.addEventListener("click", (event) => {
+-    const pointerDownTarget = sessionRenameDialogPointerDownTarget;
+-    sessionRenameDialogPointerDownTarget = null;
+-    const pointerUpTarget = sessionRenameDialogPointerUpTarget;
+-    sessionRenameDialogPointerUpTarget = null;
+-    const pointerDownCanceled = sessionRenameDialogPointerDownCanceled;
+-    sessionRenameDialogPointerDownCanceled = false;
+-    if (event.target === sessionRenameDialogEl && pointerDownTarget === sessionRenameDialogEl && pointerUpTarget === sessionRenameDialogEl && !pointerDownCanceled) {
+-      closeSessionRenameEditor();
+-    }
+-  });
+ }
+
+ if (sessionRenamePresetsEl) {
+@@ -2366,6 +2400,53 @@
+   });
+ }
+
++if (terminalGroupSessionListEl) {
++  terminalGroupSessionListEl.addEventListener("change", (event) => {
++    if (event.target?.type !== "checkbox") return;
++    const session = activeSession();
++    if (session) syncTerminalGroupOrderButtons(session);
++  });
++}
++
++if (terminalGroupMoveUpButton) {
++  terminalGroupMoveUpButton.addEventListener("click", () => {
++    moveTerminalGroupSession(-1);
++  });
++}
++
++if (terminalGroupMoveDownButton) {
++  terminalGroupMoveDownButton.addEventListener("click", () => {
++    moveTerminalGroupSession(1);
++  });
++}
++
++for (const tab of terminalGroupSortTabs) {
++  tab.addEventListener("click", () => {
++    setTerminalGroupSessionListSortMode(tab.dataset.sortMode || "");
++  });
++}
++
++if (terminalGroupCancelButton) {
++  terminalGroupCancelButton.addEventListener("click", () => {
++    closeTerminalGroupDialog();
++  });
++}
++
++if (terminalGroupFormEl) {
++  terminalGroupFormEl.addEventListener("submit", (event) => {
++    event.preventDefault();
++    saveTerminalGroupToken();
++  });
++}
++
++if (terminalGroupColorEl) {
++  terminalGroupColorEl.addEventListener("input", () => {
++    if (terminalGroupColorValueEl) {
++      terminalGroupColorValueEl.textContent = terminalGroupColorEl.value;
++    }
++  });
++}
++
+ if (terminalPasteCancelButton) {
+   terminalPasteCancelButton.addEventListener("click", () => {
+     closeTerminalPasteDialog();
+--- a/static/terminal-mobile-keys.js
++++ b/static/terminal-mobile-keys.js
+@@ -63,16 +63,11 @@
+     .then(async () => {
+       const sendInput = (data) => {
+         if (!targetSessionId) {
+-          sendTerminalInput(data);
++          sendTerminalInput(data, { flush: true });
+           return true;
+         }
+         return sendTerminalInputToSession(data, targetSessionId);
+       };
+-      if (commandLine.toLowerCase() === "/compact") {
+-        if (!sendInput(MOBILE_KEY_SEQUENCES.escape)) {
+-          throw new Error(`终端 ${targetSessionId} 当前不可发送 Esc。`);
+-        }
+-      }
+       if (!sendInput(commandLine)) {
+         throw new Error(`终端 ${targetSessionId} 当前不可输入。`);
+       }
+@@ -339,6 +334,21 @@
+     return;
+   }
+
++  if (button.dataset.action === "reflow_current_session") {
++    terminalReflowCurrentSession();
++    return;
++  }
++
++  if (button.dataset.action === "set_terminal_group_token") {
++    runTerminalFunctionCommand({ action: button.dataset.action });
++    return;
++  }
++
++  if (button.dataset.action === "exit_terminal_group") {
++    runTerminalFunctionCommand({ action: button.dataset.action });
++    return;
++  }
++
+   const chunks = mobileKeyInputChunks(button);
+   if (!chunks.length) {
+     return;
+@@ -507,6 +517,40 @@
+     return true;
+   }
+
++  if (command.action === "set_terminal_group_token") {
++    const session = activeSession();
++    if (!session) {
++      updateStatus("当前没有可编组的终端。", "warn");
++      return true;
++    }
++    if (typeof terminalActionKeyboardPolicyActive === "boolean") {
++      terminalActionKeyboardPolicyActive = false;
++      terminalActionEditableFocusBlocked = false;
++    }
++    openTerminalGroupDialog();
++    return true;
++  }
++
++  if (command.action === "exit_terminal_group") {
++    const session = activeSession();
++    if (!session) {
++      updateStatus("当前没有可退出分组的终端。", "warn");
++      return true;
++    }
++    if (!session.group_token) {
++      updateStatus("当前终端未加入分组。", "muted");
++      return true;
++    }
++    requestJson(`/api/terminal/sessions/${encodeURIComponent(session.id)}/group`, {
++      method: "PUT",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ member_ids: [], fixed_order: false }),
++    }).then(() => loadSessions({ preserveCurrentList: true }))
++      .then(() => updateStatus("当前终端已退出分组。", "ok"))
++      .catch((error) => updateStatus(`退出分组失败：${error.message}`, "warn"));
++    return true;
++  }
++
+   if (command.action === "sort_directory_sessions_by_path") {
+     const mode = cycleTerminalSessionSortMode();
+     const currentLabel = sharedTerminalSessionSortModeLabel(mode);
+@@ -574,9 +618,9 @@
+     return;
+   }
+   event.preventDefault();
+-  if (button.dataset.action === "rotate_screen") {
++  if (button.dataset.action === "restore_portrait") {
+     closeTerminalFunctionCommandMenu();
+-    rotateTerminalScreenOrientation();
++    restoreTerminalPortraitOrientation();
+     return;
+   }
+   if (button.dataset.action === "upload_terminal_image") {
+@@ -719,6 +763,10 @@
+     openTerminalAgentsDocEditor();
+   } else if (action === "open_specified_task") {
+     openTerminalSpecifiedTaskDialog(null, { temporary: true });
++  } else if (action === "open_future_tasks") {
++    openTerminalFutureTasksDialog();
++  } else if (action === "open_workspace_restores") {
++    openTerminalWorkspaceRestoresDialog();
+   } else if (action === "open_multi_model_advisor") {
+     openTerminalMultiModelAdvisorDialog();
+   } else if (action === "open_multi_terminal_discussion") {

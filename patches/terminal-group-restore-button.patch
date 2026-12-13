@@ -1,0 +1,19 @@
+--- a/terminal.html
++++ b/terminal.html
+@@
+               <h2 id="terminal-group-dialog-title">终端分组</h2>
++              <button id="terminal-group-restore" class="button secondary" type="button">恢复分组</button>
+--- a/terminal-workspace-restores.js
++++ b/terminal-workspace-restores.js
+@@
+     selectAll: document.getElementById("terminal-workspace-restore-all"),
++    groupRestoreButton: document.getElementById("terminal-group-restore"),
+@@
+   });
++  dom.groupRestoreButton?.addEventListener("click", () => {
++    closeTerminalWorkspaceRestoresDialog();
++    const groupDialog = document.getElementById("terminal-group-dialog");
++    groupDialog?.close();
++    openTerminalWorkspaceRestoresDialog();
++  });
+ }

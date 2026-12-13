@@ -1,0 +1,502 @@
+--- a/terminal-session-activity.js
++++ b/terminal-session-activity.js
+@@ -55,17 +55,56 @@
+ 
++  function sessionGroupToken(session) {
++    return String(session?.group_token || session?.groupToken || "").trim();
++  }
++
++  function terminalGroupedSessionIds(sessions) {
++    if (!Array.isArray(sessions)) {
++      return new Set();
++    }
++    const groups = new Map();
++    for (const session of sessions) {
++      const token = sessionGroupToken(session);
++      if (!token) continue;
++      if (!groups.has(token)) groups.set(token, []);
++      groups.get(token).push(session.id);
++    }
++    return new Set(
++      [...groups.values()]
++        .filter((ids) => ids.length > 1)
++        .flat()
++    );
++  }
++
++  // Collapse groups at their first (highest ranked) member, then expand in stable ID order.
++  function keepTerminalGroupsTogether(sessions) {
++    const groups = new Map();
++    for (const session of sessions) {
++      const token = sessionGroupToken(session);
++      if (!token) continue;
++      if (!groups.has(token)) groups.set(token, []);
++      groups.get(token).push(session);
++    }
++    for (const members of groups.values()) {
++      members.sort((a, b) => sessionOrdinal(a.id) - sessionOrdinal(b.id)
++        || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0));
++    }
++    return sessions.flatMap((session) => {
++      const token = sessionGroupToken(session);
++      if (!token) return [session];
++      const members = groups.get(token) || [];
++      groups.delete(token);
++      return members;
++    });
++  }
++
+   function sortSessionsByRecentActivity(sessions) {
+-    if (!Array.isArray(sessions)) {
+-      return [];
+-    }
+-
+-    return [...sessions].sort((left, right) => {
+-      return (
+-        sessionTimestamp(right, "last_opened_at", "lastOpenedAt") -
+-          sessionTimestamp(left, "last_opened_at", "lastOpenedAt") ||
+-        sessionTimestamp(right, "created_at", "createdAt") -
+-          sessionTimestamp(left, "created_at", "createdAt") ||
+-        sessionOrdinal(right?.id || "") - sessionOrdinal(left?.id || "") ||
+-        String(right?.id || "").localeCompare(String(left?.id || ""))
+-      );
+-    });
++    if (!Array.isArray(sessions)) return [];
++    return keepTerminalGroupsTogether([...sessions].sort((left, right) =>
++      sessionTimestamp(right, "last_opened_at", "lastOpenedAt") -
++        sessionTimestamp(left, "last_opened_at", "lastOpenedAt") ||
++      sessionTimestamp(right, "created_at", "createdAt") -
++        sessionTimestamp(left, "created_at", "createdAt") ||
++      sessionOrdinal(right?.id || "") - sessionOrdinal(left?.id || "") ||
++      (String(right?.id || "") < String(left?.id || "") ? -1 : String(right?.id || "") > String(left?.id || "") ? 1 : 0)
++    ));
+   }
+@@ -257,6 +296,6 @@
+       });
+-      return [...workspaceGroups.values()].flat();
+-    }
+-
+-    return [...sessions].sort((left, right) => {
++      return keepTerminalGroupsTogether([...workspaceGroups.values()].flat());
++    }
++
++    return keepTerminalGroupsTogether([...sessions].sort((left, right) => {
+       if (normalizedMode === "agent") {
+@@ -340,4 +379,6 @@
+     sessionErrorContinueKey,
++    sessionGroupToken,
+     sessionOrdinal,
+     sessionTimestamp,
++    terminalGroupedSessionIds,
+     nextTerminalSessionSortMode,
+--- a/terminal-sessions.js
++++ b/terminal-sessions.js
+@@ -443,2 +443,117 @@
+ 
++function updateTerminalGroupDialogStatus(message, tone = "muted") {
++  if (!terminalGroupDialogStatusEl) {
++    return;
++  }
++  terminalGroupDialogStatusEl.dataset.tone = tone;
++  terminalGroupDialogStatusEl.textContent = message;
++  terminalGroupDialogStatusEl.hidden = !message;
++}
++
++function renderTerminalGroupSessionList(session) {
++  if (!terminalGroupSessionListEl) {
++    return;
++  }
++  const currentToken = String(session.group_token || "");
++  terminalGroupSessionListEl.textContent = "";
++  const sessions = [...state.sessions].sort((left, right) =>
++    String(left.name || "").localeCompare(String(right.name || ""), "zh-Hans-CN"),
++  );
++  for (const item of sessions) {
++    const option = document.createElement("label");
++    option.className = "terminal-group-session-option";
++    const checkbox = document.createElement("input");
++    checkbox.type = "checkbox";
++    checkbox.value = item.id;
++    checkbox.checked = item.id === session.id || (!!currentToken && String(item.group_token || "") === currentToken);
++    if (item.id === session.id) {
++      checkbox.disabled = true;
++    }
++    option.appendChild(checkbox);
++    const nameSpan = document.createElement("span");
++    nameSpan.className = "terminal-group-session-name";
++    nameSpan.textContent = item.id === session.id ? `${item.name}（当前终端）` : String(item.name || item.id);
++    option.appendChild(nameSpan);
++    if (!!currentToken && item.id !== session.id && String(item.group_token || "") === currentToken) {
++      const marker = document.createElement("span");
++      marker.className = "terminal-group-session-marker";
++      marker.textContent = "已同组";
++      option.appendChild(marker);
++    }
++    terminalGroupSessionListEl.appendChild(option);
++  }
++}
++
++function openTerminalGroupDialog() {
++  const session = activeSession();
++  if (!session || !terminalGroupDialogEl || !terminalGroupSessionListEl) {
++    return;
++  }
++  terminalGroupDialogEl.dataset.sessionId = session.id;
++  renderTerminalGroupSessionList(session);
++  const tokenDisplay = document.getElementById("terminal-group-token-display");
++  if (tokenDisplay) {
++    const currentToken = String(session.group_token || "");
++    tokenDisplay.textContent = currentToken
++      ? "勾选要一起跟随的终端；取消其他所有勾选可解除分组。"
++      : "在终端下拉列表中勾选终端，激活时整组移动。";
++    tokenDisplay.hidden = false;
++  }
++  updateTerminalGroupDialogStatus("");
++  if (typeof terminalGroupDialogEl.showModal === "function") {
++    if (!terminalGroupDialogEl.open) {
++      terminalGroupDialogEl.showModal();
++    }
++  } else {
++    terminalGroupDialogEl.setAttribute("open", "");
++  }
++}
++
++function closeTerminalGroupDialog() {
++  if (terminalGroupDialogEl?.open) {
++    terminalGroupDialogEl.close();
++  } else if (terminalGroupDialogEl) {
++    terminalGroupDialogEl.removeAttribute("open");
++  }
++  if (terminalGroupSessionListEl) {
++    terminalGroupSessionListEl.textContent = "";
++  }
++  const tokenDisplay = document.getElementById("terminal-group-token-display");
++  if (tokenDisplay) {
++    tokenDisplay.textContent = "";
++    tokenDisplay.hidden = true;
++  }
++  updateTerminalGroupDialogStatus("");
++}
++
++let terminalGroupSaving = false;
++async function saveTerminalGroupToken() {
++  if (terminalGroupSaving) return;
++  const sessionId = terminalGroupDialogEl?.dataset.sessionId;
++  if (!sessionId || !terminalGroupSessionListEl) return;
++  const memberIds = Array.from(
++    terminalGroupSessionListEl.querySelectorAll('input[type="checkbox"]:checked'),
++    (input) => input.value,
++  );
++  terminalGroupSaving = true;
++  const submit = terminalGroupFormEl.querySelector('[type="submit"]');
++  submit.disabled = true;
++  updateTerminalGroupDialogStatus("正在保存分组…");
++  try {
++    await requestJson(`/api/terminal/sessions/${encodeURIComponent(sessionId)}/group`, {
++      method: "PUT",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ member_ids: memberIds }),
++    });
++    await loadSessions({ preserveCurrentList: true });
++    closeTerminalGroupDialog();
++    updateSessionStatus(memberIds.length > 1 ? "终端分组已保存。" : "已解除终端分组。", "ok");
++  } catch (error) {
++    updateTerminalGroupDialogStatus(`终端分组保存失败：${error.message}`, "warn");
++  } finally {
++    terminalGroupSaving = false;
++    submit.disabled = false;
++  }
++}
++
+ async function deleteSession(session) {
+--- a/terminal-session-storage.js
++++ b/terminal-session-storage.js
+@@ -11,3 +11,3 @@
+   const SESSION_EVENT_STORAGE_KEY = "webclx:terminal-session-event";
+-  const PASSIVE_SESSION_REFRESH_ACTIONS = Object.freeze(["created", "deleted", "idle", "restored"]);
++  const PASSIVE_SESSION_REFRESH_ACTIONS = Object.freeze(["created", "deleted", "idle", "restored", "group_updated"]);
+ 
+--- a/terminal-session-render.js
++++ b/terminal-session-render.js
+@@ -23,2 +24,4 @@
+   terminalSessionActivity.terminalModelPeakFamily || (() => "");
++const sharedTerminalGroupedSessionIds =
++  terminalSessionActivity.terminalGroupedSessionIds || (() => new Set());
+ 
+@@ -331,2 +410,3 @@
+     option.classList.toggle("session-option-peak", Boolean(entry.peak));
++    option.dataset.grouped = entry.grouped ? "true" : "false";
+     option.textContent = entry.text;
+@@ -378,2 +458,3 @@
+ 
++  const groupedIds = sharedTerminalGroupedSessionIds(sessions);
+   for (const session of sessions) {
+@@ -386,2 +467,3 @@
+       peak: sharedTerminalSessionInModelPeakWindow(session),
++      grouped: groupedIds.has(session.id),
+     });
+--- a/terminal-settings.js
++++ b/terminal-settings.js
+@@ -34,2 +34,3 @@
+     ...DEFAULT_TERMINAL_FUNCTION_COMMANDS,
++    Object.freeze({ key: "set_group_token", label: "设置编组跟随", action: "set_terminal_group_token", command: "", shortcut: "" }),
+     Object.freeze({ key: "sort_by_path", label: "切换终端排序", action: "sort_directory_sessions_by_path", command: "", shortcut: "Ctrl+Alt+O" }),
+--- a/terminal-mobile-keys.js
++++ b/terminal-mobile-keys.js
+@@ -341,2 +336,7 @@
+ 
++  if (button.dataset.action === "set_terminal_group_token") {
++    runTerminalFunctionCommand({ action: button.dataset.action });
++    return;
++  }
++
+   const chunks = mobileKeyInputChunks(button);
+@@ -509,2 +509,12 @@
+ 
++  if (command.action === "set_terminal_group_token") {
++    const session = activeSession();
++    if (!session) {
++      updateStatus("当前没有可编组的终端。", "warn");
++      return true;
++    }
++    openTerminalGroupDialog();
++    return true;
++  }
++
+   if (command.action === "sort_directory_sessions_by_path") {
+--- a/terminal.js
++++ b/terminal.js
+@@ -494,3 +502,7 @@
+ const terminalRenameDialogStatusEl = document.getElementById("terminal-rename-dialog-status");
+-
++const terminalGroupDialogEl = document.getElementById("terminal-group-dialog");
++const terminalGroupFormEl = document.getElementById("terminal-group-form");
++const terminalGroupSessionListEl = document.getElementById("terminal-group-session-list");
++const terminalGroupCancelButton = document.getElementById("terminal-group-cancel");
++const terminalGroupDialogStatusEl = document.getElementById("terminal-group-dialog-status");
+ function syncCreateSessionButton() {
+@@ -2335,2 +2354,15 @@
+     renameSession();
++  });
++}
++
++if (terminalGroupCancelButton) {
++  terminalGroupCancelButton.addEventListener("click", () => {
++    closeTerminalGroupDialog();
++  });
++}
++
++if (terminalGroupFormEl) {
++  terminalGroupFormEl.addEventListener("submit", (event) => {
++    event.preventDefault();
++    saveTerminalGroupToken();
+   });
+--- a/terminal.html
++++ b/terminal.html
+@@ -33,3 +33,3 @@
+     <link rel="stylesheet" href="/assets/vendor/xterm.css?v=20260408d" />
+-      <link rel="stylesheet" href="/assets/styles-base.css?v=20260904a" />
++      <link rel="stylesheet" href="/assets/styles-base.css?v=20260916groups3" />
+     <link rel="stylesheet" href="/assets/styles-settings.css?v=20260915a" />
+@@ -52,9 +52,9 @@
+     <script defer src="/assets/terminal-resume-extract.js?v=20260916b"></script>
+-    <script defer src="/assets/terminal-settings.js?v=20260903a"></script>
+-    <script defer src="/assets/terminal-session-activity.js?v=20260904a"></script>
+-    <script defer src="/assets/terminal-session-storage.js?v=20260618a"></script>
+-    <script defer src="/assets/workspace-project-icons.js?v=20260904a"></script>
++    <script defer src="/assets/terminal-settings.js?v=20260916groups3"></script>
++    <script defer src="/assets/terminal-session-activity.js?v=20260916groups3"></script>
++    <script defer src="/assets/terminal-session-storage.js?v=20260916groups3"></script>
++    <script defer src="/assets/workspace-project-icons.js?v=20260916groups3"></script>
+     <script defer src="/assets/terminal-common.js?v=20260813b"></script>
+     <script defer src="/assets/specified-preset-actions.js?v=20260916a"></script>
+-    <script defer src="/assets/new-terminal.js?v=20260815b"></script>
++    <script defer src="/assets/new-terminal.js?v=20260916groups3"></script>
+     <script defer src="/assets/terminal-session-cache.js?v=20260814a"></script>
+@@ -83,7 +83,7 @@
+     <script defer src="/assets/terminal-navigation-layout.js?v=20260915a"></script>
+-    <script defer src="/assets/terminal-session-render.js?v=20260904a"></script>
++    <script defer src="/assets/terminal-session-render.js?v=20260916groups3"></script>
+     <script defer src="/assets/terminal-auto-continue.js?v=20260828b"></script>
+-    <script defer src="/assets/terminal-sessions.js?v=20260830a"></script>
++    <script defer src="/assets/terminal-sessions.js?v=20260916groups3"></script>
+     <script defer src="/assets/terminal-preset-extraction.js?v=20260727a"></script>
+-    <script defer src="/assets/terminal-mobile-keys.js?v=20260904b"></script>
++    <script defer src="/assets/terminal-mobile-keys.js?v=20260916groups3"></script>
+     <script defer src="/assets/terminal-designate-preset.js?v=20260829a"></script>
+@@ -93,3 +93,3 @@
+     <script defer src="/assets/terminal-preconnect.js?v=20260814a"></script>
+-    <script defer src="/assets/terminal.js?v=20260904b"></script>
++    <script defer src="/assets/terminal.js?v=20260916groups3"></script>
+     <script defer src="/assets/terminal-work-agent.js?v=20260728a"></script>
+@@ -205,2 +205,32 @@
+             <button id="session-rename-cancel" class="button secondary" type="button">取消</button>
++          </div>
++        </form>
++      </dialog>
++
++      <dialog id="terminal-group-dialog" class="terminal-rename-dialog" aria-labelledby="terminal-group-dialog-title">
++        <form id="terminal-group-form" class="terminal-rename-dialog-form">
++          <div class="panel-head wide">
++            <div>
++              <p class="section-label">终端管理</p>
++              <h2 id="terminal-group-dialog-title">终端分组</h2>
++            </div>
++          </div>
++          <p id="terminal-group-token-display" class="session-group-help" hidden></p>
++          <div
++            id="terminal-group-session-list"
++            class="terminal-group-session-list"
++            role="group"
++            aria-label="选择要一起跟随的终端"
++          ></div>
++          <div
++            id="terminal-group-dialog-status"
++            class="inline-status"
++            data-tone="muted"
++            role="status"
++            aria-live="polite"
++            hidden
++          ></div>
++          <div class="toolbar dialog-actions">
++            <button class="button primary" type="submit">保存编组</button>
++            <button id="terminal-group-cancel" class="button secondary" type="button">取消</button>
+           </div>
+@@ -705,2 +735,4 @@
+           >切换终端排序</button>
++          <button type="button" class="terminal-tools-action" id="terminal-group-sessions"
++            data-action="set_terminal_group_token" role="menuitem">终端分组</button>
+         </span>
+--- a/index.html
++++ b/index.html
+@@ -37,3 +37,3 @@
+     </script>
+-    <link rel="stylesheet" href="/assets/styles-base.css?v=20260830c" />
++    <link rel="stylesheet" href="/assets/styles-base.css?v=20260916groups3" />
+     <link rel="stylesheet" href="/assets/styles-settings.css?v=20260915a" />
+@@ -45,10 +45,10 @@
+     <script defer src="/assets/i18n.js?v=20260820a"></script>
+-    <script defer src="/assets/terminal-settings.js?v=20260903a"></script>
+-    <script defer src="/assets/terminal-session-activity.js?v=20260903b"></script>
+-    <script defer src="/assets/terminal-session-render.js?v=20260903b"></script>
+-    <script defer src="/assets/terminal-session-storage.js?v=20260618a"></script>
++    <script defer src="/assets/terminal-settings.js?v=20260916groups3"></script>
++    <script defer src="/assets/terminal-session-activity.js?v=20260916groups3"></script>
++    <script defer src="/assets/terminal-session-render.js?v=20260916groups3"></script>
++    <script defer src="/assets/terminal-session-storage.js?v=20260916groups3"></script>
+     <script defer src="/assets/terminal-android-select-menu.js?v=20260804b"></script>
+-    <script defer src="/assets/workspace-project-icons.js?v=20260903a"></script>
++    <script defer src="/assets/workspace-project-icons.js?v=20260916groups3"></script>
+     <script defer src="/assets/specified-preset-actions.js?v=20260916a"></script>
+-    <script defer src="/assets/new-terminal.js?v=20260815b"></script>
++    <script defer src="/assets/new-terminal.js?v=20260916groups3"></script>
+     <script defer src="/assets/terminal-specified-task.js?v=20260916b"></script>
+@@ -80,3 +80,3 @@
+     <script defer src="/assets/app-session-views.js?v=20260724a"></script>
+-    <script defer src="/assets/app-session-controls.js?v=20260718i"></script>
++    <script defer src="/assets/app-session-controls.js?v=20260916groups3"></script>
+     <script defer src="/assets/app-home-session-render.js?v=20260801a"></script>
+@@ -89,3 +89,3 @@
+     <script defer src="/assets/app-designate-preset.js?v=20260916a"></script>
+-    <script defer src="/assets/app-session-actions.js?v=20260801a"></script>
++    <script defer src="/assets/app-session-actions.js?v=20260916groups3"></script>
+     <script defer src="/assets/app-settings-categories.js?v=20260727b"></script>
+@@ -97,3 +97,3 @@
+     <script defer src="/assets/app-settings-event-bindings.js?v=20260816b"></script>
+-    <script defer src="/assets/app.js?v=20260831b"></script>
++    <script defer src="/assets/app.js?v=20260916groups3"></script>
+   </head>
+--- a/workspace-project-icons.js
++++ b/workspace-project-icons.js
+@@ -170,2 +170,10 @@
+     function appendOptionContent(container, option, colorSlots) {
++      if (option.dataset.grouped === "true" && !container.classList.contains("workspace-icon-select-trigger")) {
++        const marker = root.document.createElement("span");
++        marker.className = "workspace-icon-select-group-marker";
++        marker.setAttribute("aria-hidden", "true");
++        marker.textContent = "⇄";
++        marker.title = "编组跟随终端";
++        container.append(marker);
++      }
+       const path = option.dataset.iconProjectPath || option.dataset.workspacePath || "";
+@@ -310,2 +318,3 @@
+         item.disabled = option.disabled;
++        item.classList.toggle("workspace-icon-select-option-grouped", option.dataset.grouped === "true");
+         item.setAttribute("aria-selected", option.value === selectEl.value ? "true" : "false");
+--- a/styles-base.css
++++ b/styles-base.css
+@@ -1651,2 +1665,74 @@
+ 
++.session-group-help,
++.settings-help {
++  margin: -4px 0 0;
++  color: var(--muted);
++  font-size: 0.84rem;
++  line-height: 1.35;
++}
++
++.terminal-group-session-list {
++  display: flex;
++  flex-direction: column;
++  gap: 2px;
++  max-height: min(320px, 40vh);
++  overflow-y: auto;
++  padding: 4px 2px;
++  border: 1px solid var(--border);
++  border-radius: 8px;
++}
++
++.terminal-group-session-option {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  padding: 6px 8px;
++  border-radius: 6px;
++  cursor: pointer;
++  font-size: 0.92rem;
++}
++
++.terminal-group-session-option:hover {
++  background: color-mix(in srgb, var(--accent) 7%, transparent);
++}
++
++.terminal-group-session-option input[type="checkbox"] {
++  flex: 0 0 auto;
++  width: 16px;
++  height: 16px;
++  margin: 0;
++}
++
++.terminal-group-session-name {
++  flex: 1 1 auto;
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++
++.terminal-group-session-marker {
++  flex: 0 0 auto;
++  color: var(--accent);
++  font-size: 0.78rem;
++  font-weight: 700;
++}
++
++.workspace-icon-select-group-marker {
++  display: grid;
++  place-items: center;
++  width: 20px;
++  height: 20px;
++  flex: 0 0 20px;
++  border-radius: 5px;
++  background: color-mix(in srgb, var(--accent) 18%, transparent);
++  color: var(--accent);
++  font-size: 12px;
++  font-weight: 800;
++}
++
++.workspace-icon-select-option-grouped {
++  background: color-mix(in srgb, var(--accent) 7%, transparent);
++}
++
+ .workspace-history-preset-dialog {

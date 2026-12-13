@@ -1,0 +1,21 @@
+# webClx terminal group manager display/naming (2026-09-19)
+# Static target: /home/bin/webclx/static (source /static symlink).
+# Scope: icon-suffix group label, manager group selector, member rename notices.
+Files:
+  static/terminal-common.js
+  static/terminal-session-render.js
+  static/workspace-project-icons.js
+  static/terminal.js
+  static/terminal-sessions.js
+  static/terminal.html
+  static/styles-base.css
+Cache:
+  workspace-project-icons, terminal-session-render, terminal-sessions, terminal.js
+  all bumped to 20260919manager1
+Tests:
+  node --check static/terminal-common.js
+  node --check static/workspace-project-icons.js
+  node --check static/terminal-session-render.js
+  node --check static/terminal.js
+  node --check static/terminal-sessions.js
+  node --test tests/terminal-session-groups.test.mjs

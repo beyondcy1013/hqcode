@@ -1,555 +1,1442 @@
-mod server;
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod agent;
+mod agy;
+mod api_catalog;
+mod artifacts;
+mod atomic_file;
+mod auth;
+mod auth_guard;
+mod brand;
+mod builtin_skills;
+mod cli;
+mod codebuddy;
+mod codex_conversation_model;
+mod codex_launch;
+mod codex_proxy;
+mod codex_task;
+mod collaboration;
+mod compile_service;
+mod config_files;
+#[cfg(not(feature = "hqcode-brand"))]
+mod cymusic_diagnostics;
+mod deploy_service;
+mod devin;
+mod filesystem;
+mod frpc;
+mod host;
+mod instance_identity;
+mod llm;
+mod login;
+mod preset_sync;
+mod private_file;
+mod process_exec;
+mod proxy;
+mod proxy_bridge;
+mod qoder;
+mod quota;
+mod quota_reset_cache;
+mod routes;
+mod runtime_paths;
+mod settings;
+mod shell_env;
+mod startup_tools;
+mod static_bundle;
+mod system;
+mod terminal;
+mod upstream_proxy;
+mod windows_desktop;
+mod workflow_scheduler;
 
 use std::{
-    env, fs,
-    io::{self, BufRead, IsTerminal, Read, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
+    env, fmt,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
-use anyhow::{Context, Result, bail};
-use hq_auth::{AuthConfig, AuthService};
-use hq_presets::{PresetStore, apply_preset, detect_installed_agents, run_with_temporary_preset};
-use hq_remote_connect::{EndpointKind, discover_endpoints};
-use hq_runtime_paths::{resolve_current_user, resolve_data_dir, resolve_workspace_dir};
+use axum::{
+    extract::{Path as AxumPath, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Redirect, Response},
+};
+use include_dir::{Dir, include_dir};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tracing::{info, warn};
 
-const DEFAULT_ADDR: &str = "127.0.0.1:9900";
-const APP_DIR_NAME: &str = ".hqcode";
+const NO_STORE_CACHE_CONTROL: &str = "no-store, max-age=0, must-revalidate";
+/// Assets require conditional revalidation on every request unless requested with
+/// a verified content-hash `?v=<hex>` matching the current ETag.
+pub(crate) const STATIC_ASSET_CACHE_CONTROL: &str = "no-cache, must-revalidate";
+pub(crate) const STATIC_ASSET_IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+const MAX_BIND_PORT_ATTEMPTS: u16 = 100;
+static EMBEDDED_STATIC_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/static");
 
-enum CliCommand {
-    Serve {
-        addr: SocketAddr,
-        data_dir: PathBuf,
-        workspace: PathBuf,
-        public_url: Option<String>,
-        no_qr: bool,
-    },
-    List {
-        data_dir: PathBuf,
-    },
-    Use {
-        data_dir: PathBuf,
-        selector: String,
-    },
-    Run {
-        data_dir: PathBuf,
-        selector: String,
-        command: Vec<String>,
-    },
-    Pair {
-        data_dir: PathBuf,
-        addr: SocketAddr,
-        endpoint_url: Option<String>,
-        label: Option<String>,
-        ttl_secs: Option<u64>,
-    },
-    Doctor {
-        data_dir: PathBuf,
-    },
-    Passwd {
-        data_dir: PathBuf,
-        username: Option<String>,
-        password: Option<String>,
-    },
-    Version,
-    Help,
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CachedStaticAssetEtag {
+    modified: std::time::SystemTime,
+    len: u64,
+    etag: String,
 }
 
-fn parse_args() -> Result<CliCommand> {
-    let mut args = env::args().skip(1).peekable();
-    let default_data_dir = resolve_data_dir("HQCODE_DATA_DIR", APP_DIR_NAME);
-    let default_workspace = resolve_workspace_dir("HQCODE_WORKSPACE");
-    let default_addr: SocketAddr = env::var("HQCODE_ADDR")
-        .unwrap_or_else(|_| DEFAULT_ADDR.to_string())
-        .parse()
-        .context("invalid HQCODE_ADDR socket address")?;
-    let default_public_url = env::var("HQCODE_PUBLIC_URL")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+static STATIC_ASSET_ETAG_CACHE: std::sync::LazyLock<
+    std::sync::RwLock<std::collections::HashMap<PathBuf, CachedStaticAssetEtag>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
 
-    let Some(first) = args.peek().cloned() else {
-        return Ok(CliCommand::Serve {
-            addr: default_addr,
-            data_dir: default_data_dir,
-            workspace: default_workspace,
-            public_url: default_public_url,
-            no_qr: false,
-        });
+/// 获取 std::sync 锁的 guard，遇到 poison（持有者 panic）时恢复内层数据而非
+/// panic 整个进程。单个请求的 panic 不应把配置/终端状态管理升级为全服务崩溃；
+/// 恢复的 guard 可能读到部分写入的中间状态，但这对配置/会话存储而言严格优于宕机。
+macro_rules! lock_or_recover {
+    ($lock_expr:expr) => {
+        match $lock_expr {
+            Ok(guard) => guard,
+            Err(poison) => poison.into_inner(),
+        }
     };
+}
+pub(crate) use lock_or_recover;
 
-    match first.as_str() {
-        "serve" | "--addr" | "--data-dir" | "--workspace" | "--lan" | "--public-url"
-        | "--no-qr" => {
-            if first == "serve" {
-                args.next();
-            }
-            let mut addr = default_addr;
-            let mut addr_explicit = false;
-            let mut lan = false;
-            let mut data_dir = default_data_dir;
-            let mut workspace = default_workspace;
-            let mut public_url = default_public_url;
-            let mut no_qr = false;
+#[derive(Clone)]
+struct AppState {
+    static_dir: PathBuf,
+    listen_addr: SocketAddr,
+    version: String,
+    app_dir: PathBuf,
+    local_api_token: Arc<str>,
+    workspace_settings: settings::SettingsManager,
+    auth_manager: auth::AuthPresetManager,
+    codebuddy_manager: codebuddy::CodeBuddyManager,
+    agy_manager: agy::Manager,
+    devin_manager: devin::DevinManager,
+    qoder_manager: qoder::QoderManager,
+    codex_oauth_manager: auth::CodexOAuthManager,
+    codex_proxy_history: codex_proxy::CodexProxyHistory,
+    proxy_manager: proxy::ProxyManager,
+    quota_reset_cache: quota_reset_cache::QuotaResetCache,
+    quota_manager: quota::QuotaConfigManager,
+    frpc_manager: frpc::FrpcManager,
+    frps_manager: frpc::FrpsManager,
+    frp_role_manager: frpc::FrpRoleManager,
+    terminal_manager: terminal::TerminalManager,
+    preset_test_scheduler: auth::PresetTestScheduler,
+    workflow_scheduler: workflow_scheduler::WorkflowScheduler,
+    #[cfg_attr(not(any(test, feature = "legacy-agent-loop")), allow(dead_code))]
+    agent_manager: agent::AgentManager,
+    agent_config: agent::AgentConfigManager,
+    collaboration_manager: collaboration::CollaborationManager,
+}
 
-            while let Some(flag) = args.next() {
-                match flag.as_str() {
-                    "--addr" => {
-                        let val = args.next().context("--addr requires a value")?;
-                        addr = val.parse().context("invalid --addr socket address")?;
-                        addr_explicit = true;
-                    }
-                    "--lan" => {
-                        lan = true;
-                    }
-                    "--public-url" => {
-                        let val = args.next().context("--public-url requires a value")?;
-                        public_url = Some(val);
-                    }
-                    "--no-qr" => {
-                        no_qr = true;
-                    }
-                    "--data-dir" => {
-                        let val = args.next().context("--data-dir requires a value")?;
-                        data_dir = PathBuf::from(val);
-                    }
-                    "--workspace" => {
-                        let val = args.next().context("--workspace requires a value")?;
-                        workspace = PathBuf::from(val);
-                    }
-                    "-h" | "--help" => return Ok(CliCommand::Help),
-                    other => bail!("unknown serve flag: {other}"),
-                }
-            }
-            if lan && (!addr_explicit || addr.ip().is_loopback()) {
-                addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), addr.port());
-            }
-            Ok(CliCommand::Serve {
-                addr,
-                data_dir,
-                workspace,
-                public_url,
-                no_qr,
-            })
+#[derive(Debug)]
+struct AppError {
+    status: StatusCode,
+    message: String,
+}
+
+#[derive(Clone, Copy)]
+struct EmbeddedStaticAsset {
+    bytes: &'static [u8],
+    content_type: &'static str,
+}
+
+type ApiResult<T> = Result<T, AppError>;
+
+#[derive(Debug, Default, Deserialize)]
+struct PathQuery {
+    #[serde(default)]
+    path: String,
+}
+
+impl AppError {
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: message.into(),
         }
-        "list" => {
-            args.next();
-            let mut data_dir = default_data_dir;
-            while let Some(flag) = args.next() {
-                match flag.as_str() {
-                    "--data-dir" => {
-                        data_dir =
-                            PathBuf::from(args.next().context("--data-dir requires a value")?);
-                    }
-                    "-h" | "--help" => return Ok(CliCommand::Help),
-                    other => bail!("unknown list flag: {other}"),
-                }
-            }
-            Ok(CliCommand::List { data_dir })
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            message: message.into(),
         }
-        "use" => {
-            args.next();
-            let selector = args.next().context("usage: hqcode use <preset>")?;
-            Ok(CliCommand::Use {
-                data_dir: default_data_dir,
-                selector,
-            })
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: message.into(),
         }
-        "run" => {
-            args.next();
-            let selector = args
-                .next()
-                .context("usage: hqcode run <preset> -- <command...>")?;
-            if args.peek().map(String::as_str) == Some("--") {
-                args.next();
-            }
-            let command: Vec<String> = args.collect();
-            if command.is_empty() {
-                bail!("usage: hqcode run <preset> -- <command...>");
-            }
-            Ok(CliCommand::Run {
-                data_dir: default_data_dir,
-                selector,
-                command,
-            })
-        }
-        "pair" => {
-            args.next();
-            let mut data_dir = default_data_dir;
-            let mut addr = default_addr;
-            let mut endpoint_url = default_public_url;
-            let mut label = None;
-            let mut ttl_secs = None;
-            while let Some(flag) = args.next() {
-                match flag.as_str() {
-                    "--data-dir" => {
-                        data_dir =
-                            PathBuf::from(args.next().context("--data-dir requires a value")?);
-                    }
-                    "--addr" => {
-                        let val = args.next().context("--addr requires a value")?;
-                        addr = val.parse().context("invalid --addr socket address")?;
-                    }
-                    "--url" => {
-                        endpoint_url = Some(args.next().context("--url requires a value")?);
-                    }
-                    "--label" => {
-                        label = Some(args.next().context("--label requires a value")?);
-                    }
-                    "--ttl" => {
-                        let raw = args.next().context("--ttl requires seconds")?;
-                        ttl_secs = Some(raw.parse::<u64>().context("invalid --ttl integer")?);
-                    }
-                    "-h" | "--help" => return Ok(CliCommand::Help),
-                    other => bail!("unknown pair flag: {other}"),
-                }
-            }
-            Ok(CliCommand::Pair {
-                data_dir,
-                addr,
-                endpoint_url,
-                label,
-                ttl_secs,
-            })
-        }
-        "doctor" => {
-            args.next();
-            let mut data_dir = default_data_dir;
-            while let Some(flag) = args.next() {
-                match flag.as_str() {
-                    "--data-dir" => {
-                        data_dir =
-                            PathBuf::from(args.next().context("--data-dir requires a value")?);
-                    }
-                    "-h" | "--help" => return Ok(CliCommand::Help),
-                    other => bail!("unknown doctor flag: {other}"),
-                }
-            }
-            Ok(CliCommand::Doctor { data_dir })
-        }
-        "passwd" => {
-            args.next();
-            let mut data_dir = default_data_dir;
-            let mut username = None;
-            let mut password = None;
-            while let Some(arg) = args.next() {
-                match arg.as_str() {
-                    "--data-dir" => {
-                        data_dir =
-                            PathBuf::from(args.next().context("--data-dir requires a value")?);
-                    }
-                    "--username" => {
-                        username = Some(args.next().context("--username requires a value")?);
-                    }
-                    "-h" | "--help" => return Ok(CliCommand::Help),
-                    other if other.starts_with('-') => bail!("unknown passwd flag: {other}"),
-                    val => {
-                        if password.is_none() {
-                            password = Some(val.to_string());
-                        } else {
-                            bail!("unexpected extra argument: {val}");
-                        }
-                    }
-                }
-            }
-            Ok(CliCommand::Passwd {
-                data_dir,
-                username,
-                password,
-            })
-        }
-        "version" | "-V" | "--version" => Ok(CliCommand::Version),
-        "help" | "-h" | "--help" => Ok(CliCommand::Help),
-        other => bail!("unknown command `{other}` (run `hqcode help`)"),
     }
 }
 
-fn print_help() {
-    println!(
-        "HQCode {} — Persistent tmux control plane for Coding Agents\n\n\
-USAGE:\n  \
-  hqcode [serve] [--lan] [--addr HOST:PORT] [--public-url URL] [--no-qr] [--workspace DIR] [--data-dir DIR]\n  \
-  hqcode pair [--url BASE_URL] [--ttl SECS] [--label TEXT] [--addr HOST:PORT] [--data-dir DIR]\n  \
-  hqcode doctor [--data-dir DIR]\n  \
-  hqcode passwd [NEW_PASSWORD] [--username USER] [--data-dir DIR]\n  \
-  hqcode list [--data-dir DIR]\n  \
-  hqcode use <preset-id-name-or-model>\n  \
-  hqcode run <preset-id-name-or-model> -- <command...>\n  \
-  hqcode version\n",
-        env!("CARGO_PKG_VERSION")
-    );
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
 }
 
-fn run_doctor(data_dir: &Path) {
-    println!("HQCode {} Environment Check\n", env!("CARGO_PKG_VERSION"));
-    let tmux_ver = command_version("tmux", &["-V"]);
-    println!(
-        "  [{}] tmux: {}",
-        if tmux_ver.is_some() { "OK" } else { "MISSING" },
-        tmux_ver
-            .as_deref()
-            .unwrap_or("not found in PATH (required for terminal sessions)")
-    );
-    let git_ver = command_version("git", &["--version"]);
-    println!(
-        "  [{}] git: {}",
-        if git_ver.is_some() { "OK" } else { "WARN" },
-        git_ver
-            .as_deref()
-            .unwrap_or("not found in PATH (Git Diff drawer disabled)")
-    );
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        (self.status, self.message).into_response()
+    }
+}
 
-    for agent in detect_installed_agents() {
-        let status = if agent.available { "OK" } else { "SKIP" };
-        let detail = if agent.available {
-            agent.path
-        } else {
-            "not installed".to_string()
+impl AppState {
+    fn workspace_root(&self) -> PathBuf {
+        self.workspace_settings.current_root()
+    }
+
+    fn workspace_display_root(&self) -> PathBuf {
+        self.workspace_settings.display_root()
+    }
+
+    fn show_dot_entries(&self) -> bool {
+        self.workspace_settings.show_dot_entries()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn lock_process_memory() {
+    if brand::env_var_os("DISABLE_MLOCK")
+        .is_some_and(|v| matches!(v.to_string_lossy().trim(), "1" | "true" | "TRUE" | "yes"))
+    {
+        tracing::info!("{} 内存锁定已按 {} 跳过", brand::APP_NAME, brand::DISABLE_MLOCK_ENV);
+        return;
+    }
+    unsafe {
+        let rlim = libc::rlimit {
+            rlim_cur: libc::RLIM_INFINITY,
+            rlim_max: libc::RLIM_INFINITY,
         };
-        println!("  [{status}] {}: {detail}", agent.label);
-    }
-
-    let in_path = env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-        .is_some_and(|dir| {
-            env::var_os("PATH")
-                .map(|p| env::split_paths(&p).any(|entry| entry == dir))
-                .unwrap_or(false)
-        });
-    println!(
-        "  [{}] binary dir in PATH: {}",
-        if in_path { "OK" } else { "WARN" },
-        if in_path {
-            "yes".to_string()
+        let _ = libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim);
+        if libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) == 0 {
+            tracing::info!(
+                "{} 内存锁定成功：服务主进程已锁定常驻物理内存（防换出到 Swap）",
+                brand::APP_NAME
+            );
         } else {
-            "add install dir to PATH so `hqcode` works everywhere".to_string()
-        }
-    );
-
-    println!("  [INFO] data dir: {}", data_dir.display());
-    let endpoints = discover_endpoints(
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 9900),
-        None,
-    );
-    let remote_eps: Vec<_> = endpoints
-        .into_iter()
-        .filter(|ep| ep.kind != EndpointKind::Loopback)
-        .collect();
-    if remote_eps.is_empty() {
-        println!("  [INFO] LAN/Tailscale IPs: none detected (loopback only)");
-    } else {
-        println!("  [INFO] Phone-reachable candidates (when started with `--lan`):");
-        for ep in remote_eps {
-            println!("         - {}: {}", ep.label, ep.url);
+            let err = std::io::Error::last_os_error();
+            tracing::warn!(
+                "{} 内存锁定未生效({}): 进程在极端内存压力下可能被换出",
+                brand::APP_NAME,
+                err
+            );
         }
     }
-}
-
-fn command_version(bin: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(bin).args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if text.is_empty() {
-        Some("available".to_string())
-    } else {
-        Some(text)
-    }
-}
-
-async fn run_passwd(
-    data_dir: &Path,
-    username: Option<String>,
-    password: Option<String>,
-) -> Result<()> {
-    let resolved_pw = match password {
-        Some(pw) => pw,
-        None => {
-            if io::stdin().is_terminal() {
-                eprint!("New password (min 8 chars): ");
-                let _ = io::stderr().flush();
-            }
-            let mut line = String::new();
-            io::stdin()
-                .lock()
-                .read_line(&mut line)
-                .context("failed to read password from stdin")?;
-            line.trim_end_matches(['\r', '\n']).to_string()
-        }
-    };
-
-    let auth = AuthService::initialize(data_dir, AuthConfig::for_app("hqcode"))?;
-    let updated_user = auth
-        .reset_password_direct(username.as_deref(), &resolved_pw)
-        .await?;
-    println!(
-        "Updated HQCode login credentials in {} for user `{}`.",
-        data_dir.display(),
-        updated_user
-    );
-    Ok(())
-}
-
-fn run_pair(
-    data_dir: &Path,
-    addr: SocketAddr,
-    endpoint_url: Option<String>,
-    label: Option<String>,
-    ttl_secs: Option<u64>,
-) -> Result<()> {
-    let token_path = data_dir.join(".hqcode-local-token");
-    let token = fs::read_to_string(&token_path)
-        .with_context(|| {
-            format!(
-                "missing local API token at {} (start `hqcode serve --lan` first)",
-                token_path.display()
-            )
-        })?
-        .trim()
-        .to_string();
-
-    let connect_addr = if addr.ip().is_unspecified() {
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port())
-    } else {
-        addr
-    };
-
-    let body = serde_json::json!({
-        "endpoint_url": endpoint_url,
-        "label": label,
-        "ttl_secs": ttl_secs,
-    })
-    .to_string();
-
-    let mut stream = TcpStream::connect_timeout(&connect_addr, Duration::from_secs(3))
-        .with_context(|| {
-            format!(
-                "could not connect to running HQCode server at {connect_addr} (run `hqcode serve --lan` first)"
-            )
-        })?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-
-    let req = format!(
-        "POST /api/remote/tickets HTTP/1.1\r\n\
-Host: {connect_addr}\r\n\
-Authorization: Bearer {token}\r\n\
-Content-Type: application/json\r\n\
-Content-Length: {}\r\n\
-Connection: close\r\n\r\n\
-{body}",
-        body.len()
-    );
-    stream.write_all(req.as_bytes())?;
-
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
-    let response = String::from_utf8_lossy(&raw);
-    let (head, resp_body) = response
-        .split_once("\r\n\r\n")
-        .or_else(|| response.split_once("\n\n"))
-        .context("invalid HTTP response from local HQCode server")?;
-    let status_line = head.lines().next().unwrap_or("");
-    if !status_line.contains(" 200 ") {
-        bail!("failed to issue pairing ticket ({status_line}): {resp_body}");
-    }
-
-    let payload: serde_json::Value = serde_json::from_str(resp_body)
-        .context("invalid JSON response from /api/remote/tickets")?;
-    let pair_url = payload
-        .pointer("/ticket/pair_url")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let expires_in = payload
-        .pointer("/ticket/expires_in_secs")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(300);
-    let qr_terminal = payload
-        .get("qr_terminal")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    println!("\nScan to pair phone/tablet (one-time link, expires in {expires_in}s):");
-    println!("{qr_terminal}");
-    println!("Pair URL: {pair_url}\n");
-    Ok(())
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    match parse_args()? {
-        CliCommand::Help => {
-            print_help();
-            Ok(())
+async fn main() -> anyhow::Result<()> {
+    let _ = terminal_core::set_terminal_brand(brand::terminal_brand());
+
+    let cli_action = cli::parse_process_args().map_err(anyhow::Error::msg)?;
+    if !matches!(cli_action, cli::CliAction::Serve) {
+        return cli::execute(cli_action).await;
+    }
+
+    let _single_instance = windows_desktop::SingleInstance::acquire()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| brand::DEFAULT_LOG_FILTER.into()),
+        )
+        .init();
+
+    #[cfg(target_os = "linux")]
+    lock_process_memory();
+
+    let app_dir = env::current_dir()?.canonicalize()?;
+    login::initialize_session_secret(&app_dir)
+        .map_err(|error| anyhow::anyhow!("初始化会话密钥失败: {error}"))?;
+    login::initialize_credentials(&app_dir)
+        .map_err(|error| anyhow::anyhow!("初始化登录凭据失败: {error}"))?;
+    login::initialize_cross_instance_trust_secret(&app_dir)
+        .map_err(|error| anyhow::anyhow!("初始化跨实例信任密钥失败: {error}"))?;
+    let local_api_token = auth_guard::load_or_create_local_api_token(&app_dir)
+        .map_err(|error| anyhow::anyhow!("初始化本地 API 令牌失败: {error}"))?;
+    let local_api_token: Arc<str> = Arc::from(local_api_token);
+    auth_guard::set_server_local_api_token(local_api_token.clone());
+    startup_tools::spawn_startup_tool_bootstrap(app_dir.clone());
+    let requested_addr = configured_listen_addr()?;
+    let workspace_settings = settings::SettingsManager::load(&app_dir)?;
+    // 终端首屏回放的 tmux 抓取深度跟随回滚行数设置；必须在终端管理器创建
+    // （含会话恢复 attach）之前设置，恢复路径才会用该深度写入回放种子。
+    terminal::set_terminal_initial_snapshot_line_limit(
+        workspace_settings.terminal_scrollback_lines(),
+    );
+    let terminal_user_profile = workspace_settings
+        .terminal_user_profile()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let codebuddy_user_home = terminal_user_profile.home.clone();
+    let skip_builtin_skills = brand::env_var_os("SKIP_BUILTIN_SKILLS")
+        .is_some_and(|v| matches!(v.to_string_lossy().trim(), "1" | "true" | "TRUE" | "yes"));
+    if !skip_builtin_skills {
+        builtin_skills::install_for_user(&app_dir, &terminal_user_profile)
+            .map_err(|error| anyhow::anyhow!("安装内置 Skills 失败: {error}"))?;
+    }
+    let (listener, listen_addr) =
+        bind_server_listener(requested_addr, workspace_settings.server_port_auto_increment())
+            .await?;
+    auth_core::set_local_webclx_origin(format!("http://127.0.0.1:{}", listen_addr.port()));
+    let auth_manager = auth::AuthPresetManager::load(&app_dir)?;
+    let codebuddy_manager =
+        codebuddy::CodeBuddyManager::load(app_dir.clone(), codebuddy_user_home.clone())?;
+    let agy_manager = agy::Manager::load(app_dir.clone(), codebuddy_user_home.clone());
+    let devin_manager = devin::DevinManager::load(app_dir.clone(), codebuddy_user_home.clone());
+    let qoder_manager = qoder::QoderManager::load(app_dir.clone(), codebuddy_user_home);
+    let proxy_manager = proxy::ProxyManager::load(&app_dir)?;
+    let https_proxy_bridge_addr =
+        proxy_bridge::spawn_https_proxy_bridge(proxy_manager.clone(), listen_addr).await?;
+    proxy_manager.set_https_proxy_bridge_addr(https_proxy_bridge_addr);
+    let quota_manager = quota::QuotaConfigManager::load(&app_dir);
+    let frpc_manager = frpc::FrpcManager::load(&app_dir, listen_addr.port())?;
+    let frps_manager = frpc::FrpsManager::load(&app_dir)?;
+    let frp_role_manager = frpc::FrpRoleManager::load(&app_dir, listen_addr.port())?;
+    let workspace_root = workspace_settings.current_root();
+    let workspace_display_root = workspace_settings.display_root();
+    let static_dir = resolve_static_dir(&app_dir);
+    let terminal_env_snapshot = terminal::TerminalEnvironmentSnapshot {
+        workspace_root: workspace_root.clone(),
+        display_root: workspace_display_root.clone(),
+        user_profile: terminal_user_profile,
+        proxy_env: proxy_manager.get_terminal_proxy_env(),
+    };
+
+    let quota_reset_cache = quota_reset_cache::QuotaResetCache::new();
+    let state = AppState {
+        static_dir: static_dir.clone(),
+        listen_addr,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        app_dir: app_dir.clone(),
+        local_api_token,
+        workspace_settings,
+        auth_manager,
+        codebuddy_manager,
+        agy_manager,
+        devin_manager,
+        qoder_manager,
+        codex_oauth_manager: auth::CodexOAuthManager::new(),
+        codex_proxy_history: codex_proxy::CodexProxyHistory::new(),
+        proxy_manager,
+        quota_reset_cache: quota_reset_cache.clone(),
+        quota_manager,
+        frpc_manager,
+        frps_manager,
+        frp_role_manager,
+        terminal_manager: terminal::TerminalManager::new_with_environment_deferred_restore(
+            app_dir.join(".webclx-terminal-sessions.json"),
+            terminal_env_snapshot,
+            quota_reset_cache,
+        ),
+        preset_test_scheduler: auth::PresetTestScheduler::new(
+            &app_dir.join(".webclx-terminal-sessions.json"),
+        ),
+        workflow_scheduler: workflow_scheduler::WorkflowScheduler::new(
+            &app_dir.join(".webclx-terminal-sessions.json"),
+        ),
+        agent_manager: agent::AgentManager::new(&app_dir),
+        agent_config: agent::AgentConfigManager::new(&app_dir),
+        collaboration_manager: collaboration::CollaborationManager::new(&app_dir),
+    };
+    artifacts::enforce_artifact_retention(&state.app_dir)
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    codex_task::recover_interrupted_tasks(&state).await;
+    state.terminal_manager.spawn_error_auto_continue_runner(
+        state.workspace_settings.clone(),
+        state.auth_manager.clone(),
+        state.codebuddy_manager.clone(),
+        state.agy_manager.clone(),
+        state.qoder_manager.clone(),
+    );
+    state.preset_test_scheduler.spawn_runner(
+        state.auth_manager.clone(),
+        state.proxy_manager.clone(),
+        state.workspace_settings.clone(),
+    );
+    state.agy_manager.set_workflow_scheduler(state.workflow_scheduler.clone());
+    state.workflow_scheduler.spawn_runner(state.clone());
+    state.codebuddy_manager.spawn_auto_runner();
+
+    let app = routes::app(state.clone());
+
+    info!("app dir: {}", app_dir.display());
+    if workspace_display_root == workspace_root {
+        info!("workspace root: {}", workspace_root.display());
+    } else {
+        info!(
+            "workspace root: {} (canonical: {})",
+            workspace_display_root.display(),
+            workspace_root.display()
+        );
+    }
+    if static_dir.join("index.html").is_file() {
+        info!("static dir: {}", static_dir.display());
+    } else {
+        warn!(
+            "static dir {} is missing; embedded static assets will be used",
+            static_dir.display()
+        );
+    }
+    info!("server listening on http://{}", listen_addr);
+    windows_desktop::spawn_tray(listen_addr, _single_instance.notification_event());
+
+    let shutdown_manager = Arc::new(state.terminal_manager.clone());
+    if let Err(error) =
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(shutdown_signal(shutdown_manager))
+            .await
+    {
+        warn!("server stopped: {error}");
+    }
+
+    Ok(())
+}
+
+async fn shutdown_signal(terminal_manager: Arc<terminal::TerminalManager>) {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut signal) = signal(SignalKind::terminate()) {
+            let _ = signal.recv().await;
         }
-        CliCommand::Version => {
-            println!("hqcode {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+
+    // 收到关机/重启信号时自动保存会话恢复记录（与「保存会话并关机/重启服务」菜单
+    // 写同一份注册表），不再依赖用户先点菜单。必须在 finalize 断开 tmux client、
+    // systemd 停掉 tmux scope 之前完成探测与写盘；自动保存不打断工作中的 agent。
+    let signal_save_manager = terminal_manager.clone();
+    let signal_save = tokio::task::spawn_blocking(move || {
+        signal_save_manager.save_shutdown_restore_registry_for_signal()
+    });
+    match signal_save.await {
+        Ok(Ok(saved)) => {
+            info!("signal shutdown save persisted {saved} terminal session restore records");
         }
-        CliCommand::Doctor { data_dir } => {
-            run_doctor(&data_dir);
-            Ok(())
+        Ok(Err(error)) => warn!("signal shutdown save failed: {error}"),
+        Err(error) => warn!("signal shutdown save task failed: {error}"),
+    }
+
+    terminal_manager.finalize_output_observations_for_shutdown();
+}
+
+fn configured_listen_addr() -> anyhow::Result<SocketAddr> {
+    let bind_addr =
+        brand::env_var("ADDR").unwrap_or_else(|_| brand::DEFAULT_BIND_ADDR.to_string());
+    let parsed: SocketAddr = bind_addr
+        .parse()
+        .map_err(|error| anyhow::anyhow!("{} `{bind_addr}` is invalid: {error}", brand::ADDR_ENV))?;
+    Ok(force_unspecified_listen_host(parsed))
+}
+
+fn force_unspecified_listen_host(addr: SocketAddr) -> SocketAddr {
+    if !addr.ip().is_unspecified() {
+        warn!(
+            "{} host {} is ignored; {} listens on 0.0.0.0",
+            brand::ADDR_ENV,
+            addr.ip(),
+            brand::APP_NAME
+        );
+    }
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), addr.port())
+}
+
+async fn bind_server_listener(
+    preferred_addr: SocketAddr,
+    port_auto_increment: bool,
+) -> anyhow::Result<(TcpListener, SocketAddr)> {
+    let attempts = if port_auto_increment {
+        MAX_BIND_PORT_ATTEMPTS
+    } else {
+        1
+    };
+    let mut last_error = None;
+    let mut last_addr = preferred_addr;
+
+    for offset in 0..attempts {
+        let Some(port) = preferred_addr.port().checked_add(offset) else {
+            break;
+        };
+        let candidate = SocketAddr::new(preferred_addr.ip(), port);
+        match TcpListener::bind(candidate).await {
+            Ok(listener) => {
+                let bound_addr = listener.local_addr().unwrap_or(candidate);
+                if candidate != preferred_addr {
+                    warn!(
+                        "preferred listen address {} was in use; using {}",
+                        preferred_addr, bound_addr
+                    );
+                }
+                return Ok((listener, bound_addr));
+            }
+            Err(error) if port_auto_increment && error.kind() == std::io::ErrorKind::AddrInUse => {
+                warn!("listen address {} is in use; trying next port", candidate);
+                last_addr = candidate;
+                last_error = Some(error);
+            }
+            Err(error) => {
+                return Err(anyhow::anyhow!("failed to bind {candidate}: {error}"));
+            }
         }
-        CliCommand::Passwd {
-            data_dir,
-            username,
-            password,
-        } => run_passwd(&data_dir, username, password).await,
-        CliCommand::Pair {
-            data_dir,
-            addr,
-            endpoint_url,
-            label,
-            ttl_secs,
-        } => run_pair(&data_dir, addr, endpoint_url, label, ttl_secs),
-        CliCommand::List { data_dir } => {
-            let store = PresetStore::load(&data_dir, "hqcode");
-            for preset in store.list() {
-                println!(
-                    "{}\t{}\t{:?}\t{}",
-                    preset.id, preset.name, preset.kind, preset.model
+    }
+
+    let message = match last_error {
+        Some(error) => format!(
+            "failed to bind {} or the next {} ports; last attempt {} failed: {}",
+            preferred_addr, attempts, last_addr, error
+        ),
+        None => format!("failed to bind {preferred_addr}: no valid port candidates"),
+    };
+    Err(anyhow::anyhow!(message))
+}
+
+fn resolve_static_dir(app_dir: &Path) -> PathBuf {
+    let mut candidates = Vec::new();
+
+    if let Some(path) = brand::env_var_os("STATIC_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        push_unique_path(&mut candidates, path);
+    }
+
+    push_unique_path(&mut candidates, app_dir.join("static"));
+
+    if let Ok(exe_path) = env::current_exe()
+        && let Some(exe_dir) = exe_path.parent()
+    {
+        for ancestor in exe_dir.ancestors().take(4) {
+            push_unique_path(&mut candidates, ancestor.join("static"));
+        }
+    }
+
+    candidates
+        .into_iter()
+        .find(|candidate| {
+            candidate.join("index.html").is_file() && candidate.join("app.js").is_file()
+        })
+        .unwrap_or_else(|| app_dir.join("static"))
+}
+
+fn push_unique_path(paths: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !paths.iter().any(|existing| existing == &candidate) {
+        paths.push(candidate);
+    }
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct StaticAssetQuery {
+    pub(crate) v: Option<String>,
+}
+
+async fn index_page(State(state): State<AppState>) -> Response {
+    html_page_response(&state.static_dir, "index.html", include_str!("../static/index.html")).await
+}
+
+async fn spa_fallback(State(state): State<AppState>, uri: axum::http::Uri) -> Response {
+    let path = uri.path();
+    // Real backend/asset namespaces must keep 404-ing; only UI paths get the shell.
+    if path.starts_with("/api/") || path.starts_with("/assets/") || path == "/desktop" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    index_page(State(state)).await
+}
+
+async fn login_page(State(state): State<AppState>) -> Response {
+    html_page_response(&state.static_dir, "login.html", include_str!("../static/login.html")).await
+}
+
+async fn collaboration_page(State(state): State<AppState>) -> Response {
+    html_page_response(
+        &state.static_dir,
+        "collaboration.html",
+        include_str!("../static/collaboration.html"),
+    )
+    .await
+}
+
+async fn terminal_page(State(state): State<AppState>, Query(query): Query<PathQuery>) -> Response {
+    match filesystem::resolve_directory_path(&state.workspace_root(), &query.path) {
+        Ok(_) => {
+            html_page_response(
+                &state.static_dir,
+                "terminal.html",
+                include_str!("../static/terminal.html"),
+            )
+            .await
+        }
+        Err(_) if !query.path.trim().is_empty() => Redirect::to("/terminal").into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+async fn static_asset(
+    State(state): State<AppState>,
+    request_headers: HeaderMap,
+    Query(query): Query<StaticAssetQuery>,
+    AxumPath(asset_path): AxumPath<String>,
+) -> Response {
+    let Some(normalized_path) = normalize_static_asset_path(&asset_path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let normalized_path = if normalized_path == Path::new("favicon.svg") {
+        PathBuf::from(instance_identity::icon_path(&host::current_host_name()))
+    } else {
+        normalized_path
+    };
+    let normalized_asset_path = normalized_path.to_string_lossy().replace('\\', "/");
+    let disk_path = state.static_dir.join(&normalized_path);
+    let content_type = static_asset_content_type(&normalized_asset_path);
+
+    let pre_meta = match tokio::fs::metadata(&disk_path).await {
+        Ok(meta) if meta.is_file() => meta.modified().ok().map(|modified| (modified, meta.len())),
+        _ => None,
+    };
+
+    if let Some((modified, len)) = pre_meta {
+        let cached_etag = {
+            let cache = lock_or_recover!(STATIC_ASSET_ETAG_CACHE.read());
+            cache
+                .get(&disk_path)
+                .filter(|entry| entry.modified == modified && entry.len == len)
+                .map(|entry| entry.etag.clone())
+        };
+        if let Some(etag) = cached_etag
+            && if_none_match_matches(&request_headers, &etag)
+        {
+            let cache_control = static_asset_cache_control(query.v.as_deref(), &etag);
+            return static_asset_not_modified_response_with_cache_control(
+                content_type,
+                &etag,
+                cache_control,
+            );
+        }
+    }
+
+    match tokio::fs::read(&disk_path).await {
+        Ok(contents) => {
+            let etag = static_asset_etag(&contents);
+            if let Ok(post_meta) = tokio::fs::metadata(&disk_path).await
+                && post_meta.is_file()
+                && let Ok(post_modified) = post_meta.modified()
+                && post_meta.len() == contents.len() as u64
+                && pre_meta.is_none_or(|(m, l)| m == post_modified && l == post_meta.len())
+            {
+                let mut cache = lock_or_recover!(STATIC_ASSET_ETAG_CACHE.write());
+                cache.insert(
+                    disk_path,
+                    CachedStaticAssetEtag {
+                        modified: post_modified,
+                        len: post_meta.len(),
+                        etag: etag.clone(),
+                    },
                 );
             }
-            Ok(())
+            let cache_control = static_asset_cache_control(query.v.as_deref(), &etag);
+            static_asset_response_with_etag_and_cache_control(
+                &request_headers,
+                contents,
+                content_type,
+                etag,
+                cache_control,
+            )
         }
-        CliCommand::Use { data_dir, selector } => {
-            let store = PresetStore::load(&data_dir, "hqcode");
-            let preset = store
-                .resolve(&selector)
-                .with_context(|| format!("preset not found: {selector}"))?;
-            let user = resolve_current_user().context("failed to resolve current OS user")?;
-            let home = hq_runtime_paths::resolve_user_home_preferring_env(&user.name)
-                .unwrap_or_else(|_| user.home.clone());
-            apply_preset(&home, &preset)?;
-            println!("Applied preset `{}` ({})", preset.name, preset.model);
-            Ok(())
+        Err(error) => {
+            let has_cached = {
+                let cache = lock_or_recover!(STATIC_ASSET_ETAG_CACHE.read());
+                cache.contains_key(&disk_path)
+            };
+            if has_cached {
+                let mut cache = lock_or_recover!(STATIC_ASSET_ETAG_CACHE.write());
+                cache.remove(&disk_path);
+            }
+            if let Some(asset) = embedded_static_asset(&normalized_asset_path) {
+                warn!(
+                    "failed to read {} from disk: {error}; serving embedded fallback",
+                    disk_path.display()
+                );
+                let etag = static_asset_etag(asset.bytes);
+                let cache_control = static_asset_cache_control(query.v.as_deref(), &etag);
+                return static_asset_response_with_etag_and_cache_control(
+                    &request_headers,
+                    asset.bytes.to_vec(),
+                    asset.content_type,
+                    etag,
+                    cache_control,
+                );
+            }
+
+            if error.kind() != std::io::ErrorKind::NotFound {
+                warn!("failed to read {} from disk: {error}", disk_path.display());
+            }
+            StatusCode::NOT_FOUND.into_response()
         }
-        CliCommand::Run {
-            data_dir,
-            selector,
-            command,
-        } => {
-            let store = PresetStore::load(&data_dir, "hqcode");
-            let preset = store
-                .resolve(&selector)
-                .with_context(|| format!("preset not found: {selector}"))?;
-            let user = resolve_current_user().context("failed to resolve current OS user")?;
-            let home = hq_runtime_paths::resolve_user_home_preferring_env(&user.name)
-                .unwrap_or_else(|_| user.home.clone());
-            let code =
-                run_with_temporary_preset(&user, &home, &preset, &command, Duration::from_secs(4))?;
-            std::process::exit(code);
+    }
+}
+
+pub(crate) fn normalize_static_asset_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim_start_matches('/');
+    if trimmed.is_empty() || trimmed.contains('\\') {
+        return None;
+    }
+
+    let mut normalized = PathBuf::new();
+    for component in Path::new(trimmed).components() {
+        match component {
+            Component::Normal(part) => normalized.push(part),
+            Component::CurDir => {}
+            _ => return None,
         }
-        CliCommand::Serve {
-            addr,
-            data_dir,
-            workspace,
-            public_url,
-            no_qr,
-        } => server::serve(addr, data_dir, workspace, public_url, no_qr).await,
+    }
+
+    (!normalized.as_os_str().is_empty()).then_some(normalized)
+}
+
+pub(crate) fn embedded_static_asset(asset_path: &str) -> Option<EmbeddedStaticAsset> {
+    let file = EMBEDDED_STATIC_DIR.get_file(asset_path)?;
+    Some(EmbeddedStaticAsset {
+        bytes: file.contents(),
+        content_type: static_asset_content_type(asset_path),
+    })
+}
+
+fn static_asset_content_type(asset_path: &str) -> &'static str {
+    let lower = asset_path.to_ascii_lowercase();
+    if lower.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if lower.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
+        "text/javascript; charset=utf-8"
+    } else if lower.ends_with(".json") || lower.ends_with(".map") {
+        "application/json; charset=utf-8"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
+    } else if lower.ends_with(".wasm") {
+        "application/wasm"
+    } else if lower.ends_with(".woff2") {
+        "font/woff2"
+    } else if lower.ends_with(".woff") {
+        "font/woff"
+    } else if lower.ends_with(".txt") {
+        "text/plain; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+pub(crate) fn static_asset_etag(contents: &[u8]) -> String {
+    let digest = Sha256::digest(contents);
+    format!("\"{}\"", hex::encode(&digest[..16]))
+}
+
+pub(crate) fn static_asset_cache_control(version_query: Option<&str>, etag: &str) -> &'static str {
+    let bare = etag.trim_matches('"');
+    if let Some(version) = version_query
+        && version.len() >= 12
+        && version.bytes().all(|b| b.is_ascii_hexdigit())
+        && bare.starts_with(version)
+    {
+        STATIC_ASSET_IMMUTABLE_CACHE_CONTROL
+    } else {
+        STATIC_ASSET_CACHE_CONTROL
+    }
+}
+
+pub(crate) async fn static_asset_etag_for_path(
+    static_dir: &Path,
+    normalized_path: &Path,
+) -> Option<String> {
+    let disk_path = static_dir.join(normalized_path);
+    let pre_meta = match tokio::fs::metadata(&disk_path).await {
+        Ok(meta) if meta.is_file() => meta.modified().ok().map(|modified| (modified, meta.len())),
+        _ => None,
+    };
+
+    if let Some((modified, len)) = pre_meta {
+        let cache = lock_or_recover!(STATIC_ASSET_ETAG_CACHE.read());
+        if let Some(entry) = cache
+            .get(&disk_path)
+            .filter(|entry| entry.modified == modified && entry.len == len)
+        {
+            return Some(entry.etag.clone());
+        }
+    }
+
+    match tokio::fs::read(&disk_path).await {
+        Ok(contents) => {
+            let etag = static_asset_etag(&contents);
+            if let Ok(post_meta) = tokio::fs::metadata(&disk_path).await
+                && post_meta.is_file()
+                && let Ok(post_modified) = post_meta.modified()
+                && post_meta.len() == contents.len() as u64
+                && pre_meta.is_none_or(|(m, l)| m == post_modified && l == post_meta.len())
+            {
+                let mut cache = lock_or_recover!(STATIC_ASSET_ETAG_CACHE.write());
+                cache.insert(
+                    disk_path,
+                    CachedStaticAssetEtag {
+                        modified: post_modified,
+                        len: post_meta.len(),
+                        etag: etag.clone(),
+                    },
+                );
+            }
+            Some(etag)
+        }
+        Err(_) => {
+            let asset_path = normalized_path.to_string_lossy().replace('\\', "/");
+            embedded_static_asset(&asset_path).map(|asset| static_asset_etag(asset.bytes))
+        }
+    }
+}
+
+pub(crate) fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|candidate| {
+            candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
+        })
+}
+
+pub(crate) fn apply_static_asset_headers_with_cache_control(
+    response: &mut Response,
+    content_type: &'static str,
+    etag: &str,
+    cache_control: &'static str,
+) {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache_control));
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    if let Ok(etag_value) = HeaderValue::from_str(etag) {
+        headers.insert(header::ETAG, etag_value);
+    }
+}
+
+pub(crate) fn static_asset_not_modified_response_with_cache_control(
+    content_type: &'static str,
+    etag: &str,
+    cache_control: &'static str,
+) -> Response {
+    let mut response = StatusCode::NOT_MODIFIED.into_response();
+    apply_static_asset_headers_with_cache_control(&mut response, content_type, etag, cache_control);
+    response
+}
+
+fn static_asset_response(
+    request_headers: &HeaderMap,
+    contents: Vec<u8>,
+    content_type: &'static str,
+) -> Response {
+    let etag = static_asset_etag(&contents);
+    static_asset_response_with_etag_and_cache_control(
+        request_headers,
+        contents,
+        content_type,
+        etag,
+        STATIC_ASSET_CACHE_CONTROL,
+    )
+}
+
+fn static_asset_response_with_etag_and_cache_control(
+    request_headers: &HeaderMap,
+    contents: Vec<u8>,
+    content_type: &'static str,
+    etag: String,
+    cache_control: &'static str,
+) -> Response {
+    if if_none_match_matches(request_headers, &etag) {
+        return static_asset_not_modified_response_with_cache_control(
+            content_type,
+            &etag,
+            cache_control,
+        );
+    }
+    let mut response = contents.into_response();
+    apply_static_asset_headers_with_cache_control(
+        &mut response,
+        content_type,
+        &etag,
+        cache_control,
+    );
+    response
+}
+
+async fn html_page_response(
+    static_dir: &Path,
+    html_filename: &str,
+    fallback: &'static str,
+) -> Response {
+    let path = static_dir.join(html_filename);
+    let contents = match tokio::fs::read_to_string(&path).await {
+        Ok(contents) => contents,
+        Err(error) => {
+            warn!("failed to read {} from disk: {error}", path.display());
+            fallback.to_string()
+        }
+    };
+    let contents = inject_host_name_into_title(contents);
+    let contents =
+        static_bundle::rewrite_html_with_bundles(static_dir, html_filename, contents).await;
+    ([(header::CACHE_CONTROL, NO_STORE_CACHE_CONTROL)], Html(contents)).into_response()
+}
+
+fn inject_host_name_into_title(contents: String) -> String {
+    let Some(title_start) = contents.find("<title>") else {
+        return contents;
+    };
+    let title_content_start = title_start + "<title>".len();
+    let Some(title_end_offset) = contents[title_content_start..].find("</title>") else {
+        return contents;
+    };
+    let title_content_end = title_content_start + title_end_offset;
+    let title = &contents[title_content_start..title_content_end];
+    let updated_title = format!("{title} - {}", host::current_host_name());
+
+    let mut next = String::with_capacity(contents.len() + updated_title.len() + 3);
+    next.push_str(&contents[..title_content_start]);
+    next.push_str(&updated_title);
+    next.push_str(&contents[title_content_end..]);
+    next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{embedded_static_asset, normalize_static_asset_path, static_asset_content_type};
+    use std::path::PathBuf;
+
+    #[test]
+    fn normalize_static_asset_path_accepts_nested_assets() {
+        assert_eq!(
+            normalize_static_asset_path("/vendor/xterm.js"),
+            Some(PathBuf::from("vendor/xterm.js"))
+        );
+    }
+
+    #[test]
+    fn normalize_static_asset_path_rejects_traversal() {
+        assert_eq!(normalize_static_asset_path("../app.js"), None);
+        assert_eq!(normalize_static_asset_path("vendor/../app.js"), None);
+        assert_eq!(normalize_static_asset_path("vendor\\xterm.js"), None);
+    }
+
+    #[test]
+    fn embedded_assets_include_page_dependencies() {
+        assert!(embedded_static_asset("app.js").is_some());
+        assert!(embedded_static_asset("styles.css").is_some());
+        assert!(embedded_static_asset("terminal-cursor-guard.js").is_some());
+        assert!(embedded_static_asset("terminal-ime-policy.js").is_some());
+        assert!(embedded_static_asset("terminal-resume-extract.js").is_some());
+        assert!(embedded_static_asset("terminal-selection-geometry.js").is_some());
+        assert!(embedded_static_asset("terminal-session-activity.js").is_some());
+        assert!(embedded_static_asset("terminal-session-storage.js").is_some());
+        assert!(embedded_static_asset("terminal-settings.js").is_some());
+        assert!(embedded_static_asset("workspace-project-icons.js").is_some());
+        for index in 0..crate::instance_identity::ICON_COUNT {
+            assert!(embedded_static_asset(&format!("favicon-{index}.svg")).is_some());
+        }
+        assert!(embedded_static_asset("terminal-touch-selection-policy.js").is_some());
+        assert!(embedded_static_asset("vendor/xterm.js").is_some());
+    }
+
+    #[test]
+    fn terminal_tools_full_access_controls_are_embedded() {
+        let terminal_html =
+            embedded_static_asset("terminal.html").expect("terminal.html should be embedded");
+        let html =
+            std::str::from_utf8(terminal_html.bytes).expect("terminal.html should be valid UTF-8");
+        let terminal_tools_js = embedded_static_asset("terminal-tools.js")
+            .expect("terminal-tools.js should be embedded");
+        let tools_js = std::str::from_utf8(terminal_tools_js.bytes)
+            .expect("terminal-tools.js should be valid UTF-8");
+        let terminal_mobile_keys_js = embedded_static_asset("terminal-mobile-keys.js")
+            .expect("terminal-mobile-keys.js should be embedded");
+        let mobile_keys_js = std::str::from_utf8(terminal_mobile_keys_js.bytes)
+            .expect("terminal-mobile-keys.js should be valid UTF-8");
+        let tools_position = html
+            .find("id=\"terminal-tools-button\"")
+            .expect("terminal tools button should exist");
+        let keyboard_position = html
+            .find("id=\"terminal-mobile-keys\"")
+            .expect("terminal mobile keyboard should exist");
+        let fab_position = html
+            .find("id=\"terminal-fab\"")
+            .expect("terminal FAB should exist");
+        let menu_start = html
+            .find("id=\"terminal-tools-menu\"")
+            .expect("terminal tools dropdown menu should exist");
+        let menu_end = html[menu_start..]
+            .find("</div>")
+            .map(|offset| menu_start + offset)
+            .expect("terminal tools dropdown menu should close");
+        let menu = &html[menu_start..menu_end];
+
+        assert!(keyboard_position < tools_position);
+        assert!(tools_position < fab_position);
+        assert!(fab_position < menu_start);
+        assert!(!html.contains("data-action=\"paste_clipboard\""));
+        assert!(menu.contains("id=\"terminal-copy-all\""));
+        assert!(menu.contains("data-action=\"copy_all_text\""));
+        assert!(!html.contains("id=\"terminal-tools-dialog\""));
+        assert!(!html.contains("id=\"terminal-tools-panel\""));
+        assert!(html.contains("aria-controls=\"terminal-tools-menu\""));
+        assert!(html.contains("aria-haspopup=\"menu\""));
+        assert!(html.contains("aria-expanded=\"false\""));
+        for id in [
+            "session-detail-toggle",
+            "session-agent-toggle",
+            "session-model-family-toggle",
+            "session-context-toggle",
+            "session-auto-continue-toggle",
+        ] {
+            assert_eq!(html.matches(&format!("id=\"{id}\"")).count(), 1);
+            assert!(menu.contains(&format!("id=\"{id}\"")));
+        }
+        assert!(menu.contains("role=\"menu\""));
+        assert!(menu.contains("type=\"checkbox\""));
+        assert!(!html.contains("terminal-codex-full-access-toggle"));
+        assert!(!html.contains("terminal-codex-full-access-start"));
+        assert!(embedded_static_asset("terminal-tools.js").is_some());
+        assert!(tools_js.contains("terminalToolsRestoringTriggerFocus = true"));
+        assert!(
+            mobile_keys_js
+                .contains("target === terminalToolsButtonEl && terminalToolsRestoringTriggerFocus")
+        );
+    }
+
+    #[test]
+    fn static_asset_content_type_uses_browser_types() {
+        assert_eq!(static_asset_content_type("terminal.js"), "text/javascript; charset=utf-8");
+        assert_eq!(static_asset_content_type("module.mjs"), "text/javascript; charset=utf-8");
+        assert_eq!(static_asset_content_type("favicon.svg"), "image/svg+xml");
+        assert_eq!(static_asset_content_type("icon.png"), "image/png");
+        assert_eq!(static_asset_content_type("app.ico"), "image/x-icon");
+        assert_eq!(static_asset_content_type("manifest.json"), "application/json; charset=utf-8");
+        assert_eq!(static_asset_content_type("font.woff2"), "font/woff2");
+        assert_eq!(static_asset_content_type("core.wasm"), "application/wasm");
+    }
+
+    #[test]
+    fn static_asset_response_supports_etag_and_304() {
+        use axum::http::{HeaderMap, StatusCode, header};
+
+        let body = b"console.log('ok');".to_vec();
+        let empty = HeaderMap::new();
+        let first =
+            super::static_asset_response(&empty, body.clone(), "text/javascript; charset=utf-8");
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(
+            first.headers().get(header::CACHE_CONTROL).unwrap(),
+            super::STATIC_ASSET_CACHE_CONTROL
+        );
+        let etag = first
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(etag.starts_with('"') && etag.ends_with('"'));
+
+        let mut conditional = HeaderMap::new();
+        conditional.insert(header::IF_NONE_MATCH, format!("W/{etag}, \"other\"").parse().unwrap());
+        let cached = super::static_asset_response(
+            &conditional,
+            body.clone(),
+            "text/javascript; charset=utf-8",
+        );
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            cached
+                .headers()
+                .get(header::ETAG)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            etag
+        );
+
+        let mut stale = HeaderMap::new();
+        stale.insert(header::IF_NONE_MATCH, "\"stale-etag\"".parse().unwrap());
+        let refreshed =
+            super::static_asset_response(&stale, body, "text/javascript; charset=utf-8");
+        assert_eq!(refreshed.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn static_asset_metadata_cache_hits_304_without_rereading_disk_file() {
+        use axum::{
+            body::to_bytes,
+            extract::{Path as AxumPath, State},
+            http::{HeaderMap, HeaderValue, StatusCode, header},
+        };
+
+        let temp_dir = TestTempDir::new("webclx-static-asset-cache-hit-test");
+        let static_dir = temp_dir.path().join("static");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        let disk_path = static_dir.join("cached.js");
+        let payload = b"console.log('cached-v1');";
+        tokio::fs::write(&disk_path, payload).await.unwrap();
+
+        let state = test_state(temp_dir.path(), static_dir);
+
+        let first = super::static_asset(
+            State(state.clone()),
+            HeaderMap::new(),
+            axum::extract::Query(super::StaticAssetQuery::default()),
+            AxumPath("cached.js".to_string()),
+        )
+        .await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(
+            first.headers().get(header::CACHE_CONTROL).unwrap(),
+            super::STATIC_ASSET_CACHE_CONTROL
+        );
+        assert_eq!(
+            first.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/javascript; charset=utf-8"
+        );
+        let etag = first
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let first_body = to_bytes(first.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(first_body.as_ref(), payload);
+
+        {
+            let cache = super::lock_or_recover!(super::STATIC_ASSET_ETAG_CACHE.read());
+            let entry = cache
+                .get(&disk_path)
+                .expect("cache entry should be populated");
+            assert_eq!(entry.etag, etag);
+            assert_eq!(entry.len, payload.len() as u64);
+        }
+
+        let mut conditional = HeaderMap::new();
+        conditional.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag).unwrap());
+        let hit = super::static_asset(
+            State(state.clone()),
+            conditional,
+            axum::extract::Query(super::StaticAssetQuery::default()),
+            AxumPath("cached.js".to_string()),
+        )
+        .await;
+        assert_eq!(hit.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(hit.headers().get(header::ETAG).unwrap(), etag.as_str());
+        assert!(
+            to_bytes(hit.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Replace only the cached ETag in-memory while keeping disk (modified, len) unchanged.
+        // A 304 matching the sentinel proves `static_asset` avoided reading and hashing the file.
+        let sentinel = "\"sentinel-from-meta-cache\"";
+        {
+            let mut cache = super::lock_or_recover!(super::STATIC_ASSET_ETAG_CACHE.write());
+            let entry = cache.get_mut(&disk_path).unwrap();
+            entry.etag = sentinel.to_string();
+        }
+        let mut sentinel_headers = HeaderMap::new();
+        sentinel_headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static(sentinel));
+        let cached_304 = super::static_asset(
+            State(state),
+            sentinel_headers,
+            axum::extract::Query(super::StaticAssetQuery::default()),
+            AxumPath("cached.js".to_string()),
+        )
+        .await;
+        assert_eq!(cached_304.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            cached_304.headers().get(header::CACHE_CONTROL).unwrap(),
+            super::STATIC_ASSET_CACHE_CONTROL
+        );
+        assert_eq!(
+            cached_304.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(cached_304.headers().get(header::ETAG).unwrap(), sentinel);
+        assert!(
+            to_bytes(cached_304.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn static_asset_invalidates_immediately_on_length_or_mtime_change_and_deletion() {
+        use axum::{
+            body::to_bytes,
+            extract::{Path as AxumPath, State},
+            http::{HeaderMap, HeaderValue, StatusCode, header},
+        };
+        use std::time::Duration;
+
+        let temp_dir = TestTempDir::new("webclx-static-asset-invalidation-test");
+        let static_dir = temp_dir.path().join("static");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        let disk_path = static_dir.join("app.js");
+        let v1 = b"console.log('v1');";
+        tokio::fs::write(&disk_path, v1).await.unwrap();
+
+        let state = test_state(temp_dir.path(), static_dir);
+
+        let r1 = super::static_asset(
+            State(state.clone()),
+            HeaderMap::new(),
+            axum::extract::Query(super::StaticAssetQuery::default()),
+            AxumPath("app.js".to_string()),
+        )
+        .await;
+        assert_eq!(r1.status(), StatusCode::OK);
+        let etag1 = r1
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        // Modify with different length.
+        let v2 = b"console.log('v2-longer');";
+        assert_ne!(v1.len(), v2.len());
+        tokio::fs::write(&disk_path, v2).await.unwrap();
+        let mut h1 = HeaderMap::new();
+        h1.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag1).unwrap());
+        let r2 = super::static_asset(
+            State(state.clone()),
+            h1,
+            axum::extract::Query(super::StaticAssetQuery::default()),
+            AxumPath("app.js".to_string()),
+        )
+        .await;
+        assert_eq!(r2.status(), StatusCode::OK);
+        let etag2 = r2
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(etag2, etag1);
+        assert_eq!(to_bytes(r2.into_body(), usize::MAX).await.unwrap().as_ref(), v2);
+
+        // Modify with identical length and bumped mtime.
+        let prev_mtime = std::fs::metadata(&disk_path).unwrap().modified().unwrap();
+        let v3 = b"console.log('v3-edited');";
+        assert_eq!(v2.len(), v3.len());
+        tokio::fs::write(&disk_path, v3).await.unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&disk_path)
+            .unwrap()
+            .set_modified(prev_mtime + Duration::from_secs(2))
+            .unwrap();
+
+        let mut h2 = HeaderMap::new();
+        h2.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag2).unwrap());
+        let r3 = super::static_asset(
+            State(state.clone()),
+            h2,
+            axum::extract::Query(super::StaticAssetQuery::default()),
+            AxumPath("app.js".to_string()),
+        )
+        .await;
+        assert_eq!(r3.status(), StatusCode::OK);
+        let etag3 = r3
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(etag3, etag2);
+        assert_eq!(to_bytes(r3.into_body(), usize::MAX).await.unwrap().as_ref(), v3);
+
+        let mut h3 = HeaderMap::new();
+        h3.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&etag3).unwrap());
+        let hit3 = super::static_asset(
+            State(state.clone()),
+            h3.clone(),
+            axum::extract::Query(super::StaticAssetQuery::default()),
+            AxumPath("app.js".to_string()),
+        )
+        .await;
+        assert_eq!(hit3.status(), StatusCode::NOT_MODIFIED);
+
+        // Delete file from disk -> must evict cache and fall back to embedded asset (not stale 304).
+        tokio::fs::remove_file(&disk_path).await.unwrap();
+        let fallback = super::static_asset(
+            State(state),
+            h3,
+            axum::extract::Query(super::StaticAssetQuery::default()),
+            AxumPath("app.js".to_string()),
+        )
+        .await;
+        assert_eq!(fallback.status(), StatusCode::OK);
+        let embedded = embedded_static_asset("app.js").unwrap();
+        assert_eq!(
+            to_bytes(fallback.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .as_ref(),
+            embedded.bytes
+        );
+        let cache = super::lock_or_recover!(super::STATIC_ASSET_ETAG_CACHE.read());
+        assert!(!cache.contains_key(&disk_path));
+    }
+
+    #[tokio::test]
+    async fn static_asset_version_query_controls_immutable_caching() {
+        use axum::{
+            extract::{Path as AxumPath, Query, State},
+            http::{HeaderMap, StatusCode, header},
+        };
+
+        let temp_dir = TestTempDir::new("webclx-static-asset-immutable-test");
+        let static_dir = temp_dir.path().join("static");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        let disk_path = static_dir.join("theme-init.js");
+        let payload = b"console.log('theme');";
+        tokio::fs::write(&disk_path, payload).await.unwrap();
+        let state = test_state(temp_dir.path(), static_dir);
+
+        let etag = super::static_asset_etag(payload);
+        let ver = etag.trim_matches('"')[..16].to_string();
+
+        let matched = super::static_asset(
+            State(state.clone()),
+            HeaderMap::new(),
+            Query(super::StaticAssetQuery { v: Some(ver) }),
+            AxumPath("theme-init.js".to_string()),
+        )
+        .await;
+        assert_eq!(matched.status(), StatusCode::OK);
+        assert_eq!(
+            matched.headers().get(header::CACHE_CONTROL).unwrap(),
+            super::STATIC_ASSET_IMMUTABLE_CACHE_CONTROL
+        );
+
+        let mismatched = super::static_asset(
+            State(state),
+            HeaderMap::new(),
+            Query(super::StaticAssetQuery {
+                v: Some("20261127-ui-unify".to_string()),
+            }),
+            AxumPath("theme-init.js".to_string()),
+        )
+        .await;
+        assert_eq!(mismatched.status(), StatusCode::OK);
+        assert_eq!(
+            mismatched.headers().get(header::CACHE_CONTROL).unwrap(),
+            super::STATIC_ASSET_CACHE_CONTROL
+        );
+    }
+
+    pub(crate) fn test_state(app_dir: &std::path::Path, static_dir: PathBuf) -> super::AppState {
+        std::fs::create_dir_all(app_dir).unwrap();
+        super::AppState {
+            static_dir,
+            listen_addr: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+            version: "test".to_string(),
+            app_dir: app_dir.to_path_buf(),
+            local_api_token: std::sync::Arc::from("test-local-api-token"),
+            workspace_settings: crate::settings::SettingsManager::load(app_dir).unwrap(),
+            auth_manager: crate::auth::AuthPresetManager::load(app_dir).unwrap(),
+            codebuddy_manager: crate::codebuddy::CodeBuddyManager::load(
+                app_dir.to_path_buf(),
+                std::env::temp_dir(),
+            )
+            .unwrap(),
+            agy_manager: crate::agy::Manager::load(app_dir.to_path_buf(), std::env::temp_dir()),
+            devin_manager: crate::devin::DevinManager::load(
+                app_dir.to_path_buf(),
+                std::env::temp_dir(),
+            ),
+            qoder_manager: crate::qoder::QoderManager::load(
+                app_dir.to_path_buf(),
+                std::env::temp_dir(),
+            ),
+            codex_oauth_manager: crate::auth::CodexOAuthManager::new(),
+            codex_proxy_history: crate::codex_proxy::CodexProxyHistory::new(),
+            proxy_manager: crate::proxy::ProxyManager::load(app_dir).unwrap(),
+            quota_reset_cache: crate::quota_reset_cache::QuotaResetCache::new(),
+            quota_manager: crate::quota::QuotaConfigManager::load(app_dir),
+            frpc_manager: crate::frpc::FrpcManager::load(app_dir, 0).unwrap(),
+            frps_manager: crate::frpc::FrpsManager::load(app_dir).unwrap(),
+            frp_role_manager: crate::frpc::FrpRoleManager::load(app_dir, 0).unwrap(),
+            terminal_manager: crate::terminal::TerminalManager::new(
+                app_dir.join(".webclx-terminal-sessions.json"),
+            ),
+            preset_test_scheduler: crate::auth::PresetTestScheduler::new(
+                &app_dir.join(".webclx-terminal-sessions.json"),
+            ),
+            workflow_scheduler: crate::workflow_scheduler::WorkflowScheduler::new(
+                &app_dir.join(".webclx-terminal-sessions.json"),
+            ),
+            agent_manager: crate::agent::AgentManager::new(app_dir),
+            agent_config: crate::agent::AgentConfigManager::new(app_dir),
+            collaboration_manager: crate::collaboration::CollaborationManager::new(app_dir),
+        }
+    }
+
+    pub(crate) struct TestTempDir(PathBuf);
+
+    impl TestTempDir {
+        pub(crate) fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            Self(std::env::temp_dir().join(format!("{label}-{nanos}-{seq}")))
+        }
+
+        pub(crate) fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let mut cache = super::lock_or_recover!(super::STATIC_ASSET_ETAG_CACHE.write());
+            cache.retain(|path, _| !path.starts_with(&self.0));
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }

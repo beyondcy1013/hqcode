@@ -11,20 +11,34 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset_suffix: linux-x86_64
+            archive_ext: tar.gz
+            binary_name: hqcode
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            asset_suffix: linux-aarch64
+            asset_suffix: linux-arm64
+            archive_ext: tar.gz
+            binary_name: hqcode
           - os: macos-latest
             target: aarch64-apple-darwin
-            asset_suffix: macos-aarch64
+            asset_suffix: macos-arm64
+            archive_ext: tar.gz
+            binary_name: hqcode
           - os: macos-latest
             target: x86_64-apple-darwin
             asset_suffix: macos-x86_64
+            archive_ext: tar.gz
+            binary_name: hqcode
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset_suffix: windows-x86_64
+            archive_ext: zip
+            binary_name: hqcode.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -33,16 +47,18 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
-      - name: Package tarball and checksum
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package Unix tarball and checksum
+        if: matrix.archive_ext == 'tar.gz'
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          PKG="hqcode-${TAG}-${{ matrix.asset_suffix }}"
+          VERSION="${GITHUB_REF_NAME#v}"
+          PKG="hqcode-${VERSION}-${{ matrix.asset_suffix }}"
           mkdir -p "dist/${PKG}"
-          cp "target/${{ matrix.target }}/release/hqcode" "dist/${PKG}/"
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" "dist/${PKG}/"
+          cp -r static "dist/${PKG}/static"
           cp README.md LICENSE "dist/${PKG}/"
-          if [ -f README.zh-CN.md ]; then
-            cp README.zh-CN.md "dist/${PKG}/"
+          if [ -f README.en.md ]; then
+            cp README.en.md "dist/${PKG}/"
           fi
           tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
           cd dist
@@ -51,10 +67,27 @@ jobs:
           else
             shasum -a 256 "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256"
           fi
+      - name: Package Windows zip and checksum
+        if: matrix.archive_ext == 'zip'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $pkg = "hqcode-$version-${{ matrix.asset_suffix }}"
+          $stage = "dist/$pkg"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" "$stage/"
+          Copy-Item -Recurse static "$stage/static"
+          Copy-Item README.md, LICENSE "$stage/"
+          if (Test-Path README.en.md) {
+            Copy-Item README.en.md "$stage/"
+          }
+          tar.exe -a -cf "dist/$pkg.zip" -C dist "$pkg"
+          $hash = (Get-FileHash "dist/$pkg.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$PWD/dist/$pkg.zip.sha256", "$hash  $pkg.zip`n", [System.Text.UTF8Encoding]::new($false))
       - uses: actions/upload-artifact@v4
         with:
           name: hqcode-${{ matrix.asset_suffix }}
-          path: dist/*.tar.gz*
+          path: dist/*.${{ matrix.archive_ext }}*
 
   publish:
     needs: build

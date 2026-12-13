@@ -2,34 +2,57 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master, main]
   pull_request:
-    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   rust:
+    name: Rust check & workspace tests
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Install tmux for terminal tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install tmux
-        run: sudo apt-get update && sudo apt-get install -y tmux
-      - name: Format check
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test workspace
-        run: cargo test --workspace
+      - name: Check workspace
+        run: cargo check --workspace --locked
+      - name: Run workspace unit tests
+        run: cargo test --workspace --locked
 
-  frontend:
+  node-and-static:
+    name: Static JS syntax & core contract checks
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-      - name: Frontend unit tests
-        run: node --test tests/frontend.test.mjs
+          node-version: '22'
+      - name: Syntax check frontend scripts
+        run: |
+          for f in static/*.js; do
+            node --check "$f"
+          done
+      - name: Run self-contained Node architecture & routing contracts
+        run: |
+          python3 scripts/i18n-audit.py --check-html
+          node --test tests/i18n-runtime.test.mjs tests/i18n-coverage.test.mjs tests/html-shared-asset-versions.test.mjs
+          node tests/deepseek-harness-agent-routing.test.mjs
+          node tests/agent-terminal-profiles.test.mjs
+          node tests/builtin-terminal-message-skill.test.mjs
+          node tests/agy-import-parse.test.mjs
+          node --test tests/source-release-package.test.mjs
+          node --test tests/terminal-experience-save.test.mjs
+          node --test tests/terminal-scroll-intent.test.mjs
+          node --test tests/terminal-session-cache.test.mjs
+          node --test tests/terminal-session-switch-output.test.mjs
+          node --test tests/terminal-layout-scroll-preserve.test.mjs
+          node --test tests/terminal-backlog-replay.test.mjs

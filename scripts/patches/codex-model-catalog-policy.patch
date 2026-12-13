@@ -1,0 +1,97 @@
+--- a/static/index.html
++++ b/static/index.html
+@@ -96,6 +96,7 @@
+     <script defer src="/assets/app-settings-load-save.js?v=20260816b"></script>
+     <script defer src="/assets/app-settings-event-bindings.js?v=20260816b"></script>
+     <script defer src="/assets/app.js?v=20260916groups3"></script>
++    <script defer src="/assets/app-model-catalog-policy.js?v=20260916a"></script>
+   </head>
+   <body class="app-shell">
+     <script>
+@@ -750,6 +751,20 @@
+               aria-live="polite"
+               hidden
+             ></div>
++          </div>
++          <div class="codex-common-config-panel">
++            <h3>模型切换压缩策略（全部 Codex_API 预设）</h3>
++            <label class="codex-common-config-option" for="codex-suppress-comp-hash">
++              <input id="codex-suppress-comp-hash" type="checkbox" disabled />
++              <span><strong>统一为空 hash，避免 hash 差异触发切换压缩</strong>
++                <code>comp_hash = null</code></span>
++            </label>
++            <p class="muted">保存后，在下一次应用任意 Codex_API 预设时写入整个模型目录；重新启动 Codex 后读取。只跳过 hash 差异检查，上下文超限或切换到更小窗口仍可能压缩。不会使不同模型的加密压缩内容互相兼容。关闭后，下次应用预设恢复原 hash。Claude 不使用此字段。</p>
++            <div class="toolbar">
++              <button id="codex-comp-hash-save" class="button primary" type="button" disabled>保存压缩策略</button>
++              <button id="codex-comp-hash-refresh" class="button secondary" type="button">刷新策略</button>
++            </div>
++            <div id="codex-comp-hash-status" class="inline-status" role="status" aria-live="polite"></div>
+           </div>
+           <div class="settings-section-head codex-default-config-head">
+             <div>
+--- /dev/null
++++ b/static/app-model-catalog-policy.js
+@@ -0,0 +1,63 @@
++(function () {
++  "use strict";
++
++  function create({ checkbox, saveButton, refreshButton, status, request }) {
++    const endpoint = "/api/auth/model-catalog-policy";
++    let busy = false;
++    let loaded = false;
++
++    function renderBusy() {
++      checkbox.disabled = busy || !loaded;
++      saveButton.disabled = busy || !loaded;
++      refreshButton.disabled = busy;
++    }
++
++    function show(message, tone) {
++      status.textContent = message;
++      status.dataset.tone = tone;
++    }
++
++    async function run(save) {
++      if (busy || (save && !loaded)) return;
++      busy = true;
++      renderBusy();
++      show(save ? "正在保存压缩策略…" : "正在读取压缩策略…", "info");
++      try {
++        const response = await request(endpoint, save ? {
++          method: "PUT",
++          body: JSON.stringify({ suppress_comp_hash_changes: checkbox.checked }),
++        } : undefined);
++        if (typeof response?.suppress_comp_hash_changes !== "boolean") {
++          throw new Error("服务未返回有效的压缩策略，请确认后端已更新。");
++        }
++        checkbox.checked = response.suppress_comp_hash_changes;
++        loaded = true;
++        show(save
++          ? "策略已保存；下次应用任意 Codex_API 预设写入目录，再重新启动 Codex 生效。当前终端未改动。"
++          : (checkbox.checked ? "已启用统一空 hash 策略。" : "未启用：保留模型原有 hash。"), "success");
++      } catch (error) {
++        show(`${save ? "保存" : "读取"}失败：${error.message}`, "error");
++      } finally {
++        busy = false;
++        renderBusy();
++      }
++    }
++
++    saveButton.addEventListener("click", () => run(true));
++    refreshButton.addEventListener("click", () => run(false));
++    return { load: () => run(false), save: () => run(true) };
++  }
++
++  globalThis.WebClxModelCatalogPolicy = Object.freeze({ create });
++  const checkbox = document.getElementById("codex-suppress-comp-hash");
++  if (checkbox) {
++    const controller = create({
++      checkbox,
++      saveButton: document.getElementById("codex-comp-hash-save"),
++      refreshButton: document.getElementById("codex-comp-hash-refresh"),
++      status: document.getElementById("codex-comp-hash-status"),
++      request: (url, options) => requestJson(url, options),
++    });
++    controller.load();
++  }
++})();

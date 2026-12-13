@@ -1,0 +1,15 @@
+--- a/terminal-workspace-restores.js
++++ b/terminal-workspace-restores.js
+@@
+-      groupedRecords.set(`session:${record.session_id}`, { record, members: [record] });
++      const entry = groupedRecords.get("group:ungrouped") || { record, members: [] };
++      entry.members.push(record);
++      groupedRecords.set("group:ungrouped", entry);
+@@
+-    nameCell.textContent = members.map((item) => item.name || item.session_id || "未命名").join("、");
++    nameCell.textContent = `${record.group_name || (record.group_token ? `分组 #${record.group_order || 1}` : "未分组")}（${members.length} 个终端）`;
++    const memberList = document.createElement("div");
++    memberList.hidden = true;
++    memberList.textContent = members.map((item) => item.name || item.session_id || "未命名").join("、");
++    nameCell.append(memberList);
++    row.addEventListener("click", (event) => { if (event.target.closest("button, input")) return; memberList.hidden = !memberList.hidden; });

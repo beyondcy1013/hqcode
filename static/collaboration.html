@@ -1,0 +1,614 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>智能体协作 · HQCode</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <script src="/assets/theme-init.js?v=20261127-ui-unify"></script>
+    <link rel="stylesheet" href="/assets/styles-base.css?v=20261123a" />
+    <link rel="stylesheet" href="/assets/styles-settings.css?v=20261119-unified-periodic-schedule" />
+    <link rel="stylesheet" href="/assets/styles-terminal.css?v=20261119-tools-menu-width" />
+    <link rel="stylesheet" href="/assets/styles-responsive.css?v=20261115-mobile-bottom-fit" />
+    <style>
+      .collab-page {
+        display: grid;
+        gap: 12px;
+        padding-bottom: 24px;
+      }
+
+      .collab-overview-bar {
+        display: grid;
+        gap: 12px;
+        padding: 14px 16px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--panel);
+        box-shadow: var(--shadow);
+      }
+
+      .collab-overview-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      .collab-overview-head h1 {
+        margin: 2px 0 0;
+        font-size: var(--font-size-tier-4);
+      }
+
+      .collab-stats-row {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .collab-stat-card {
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        background: var(--field-bg);
+      }
+
+      .collab-stat-card .section-label {
+        margin: 0 0 4px;
+      }
+
+      .collab-stat-value {
+        margin: 0;
+        font-size: var(--font-size-tier-4);
+        font-weight: 700;
+      }
+
+      .collab-workspace {
+        display: grid;
+        grid-template-columns: minmax(270px, 320px) minmax(270px, 320px) minmax(0, 1fr);
+        gap: 14px;
+        align-items: start;
+      }
+
+      .collab-card {
+        display: grid;
+        gap: 12px;
+        min-width: 0;
+        min-height: 360px;
+        padding: 16px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--panel);
+        box-shadow: var(--shadow);
+      }
+
+      .collab-card h2 {
+        margin: 0;
+        font-size: var(--font-size-tier-4);
+      }
+
+      .collab-card h3 {
+        margin: 0;
+        font-size: var(--font-size-tier-3);
+      }
+
+      .collab-section-block {
+        display: grid;
+        gap: 8px;
+        padding-top: 10px;
+        border-top: 1px solid var(--line);
+      }
+
+      .collab-list {
+        display: grid;
+        gap: 8px;
+        max-height: 360px;
+        overflow-y: auto;
+        padding-right: 2px;
+      }
+
+      .collab-item {
+        display: grid;
+        gap: 5px;
+        width: 100%;
+        text-align: left;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: var(--field-bg);
+        color: var(--text);
+        font: inherit;
+      }
+
+      button.collab-item {
+        cursor: pointer;
+        transition: border-color 140ms ease, background 140ms ease;
+      }
+
+      button.collab-item:hover {
+        border-color: var(--accent);
+        background: var(--field-bg-elevated);
+      }
+
+      .collab-item.active {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+      }
+
+      .collab-item-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .collab-item-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-top: 2px;
+      }
+
+      .collab-form {
+        display: grid;
+        gap: 8px;
+      }
+
+      .collab-form-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .collab-form input:not([type="checkbox"]),
+      .collab-form textarea,
+      .collab-form select,
+      .collab-select-compact {
+        width: 100%;
+        min-width: 0;
+        padding: 8px 10px;
+        border: 1px solid var(--field-border);
+        border-radius: 10px;
+        background: var(--field-bg);
+        color: var(--text);
+        font: inherit;
+      }
+
+      .collab-inline-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: var(--font-size-tier-2);
+        color: var(--text);
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .collab-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: var(--field-bg-elevated);
+        color: var(--muted);
+        font-size: var(--font-size-tier-1);
+        white-space: nowrap;
+      }
+
+      .collab-badge.ok {
+        border-color: rgba(15, 122, 98, 0.35);
+        background: rgba(15, 122, 98, 0.14);
+        color: var(--accent-strong);
+      }
+
+      .collab-badge.warn {
+        border-color: rgba(197, 107, 54, 0.4);
+        background: rgba(197, 107, 54, 0.14);
+        color: var(--warm);
+      }
+
+      .collab-badge.danger {
+        border-color: rgba(211, 98, 82, 0.4);
+        background: rgba(211, 98, 82, 0.16);
+        color: #d36252;
+      }
+
+      .collab-members-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+
+      .collab-member-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: var(--field-bg);
+        font-size: var(--font-size-tier-1);
+      }
+
+      .collab-member-chip .mini-button {
+        padding: 1px 6px;
+        font-size: 0.78rem;
+      }
+
+      .collab-actor-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+        padding: 8px 10px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--field-bg);
+      }
+
+      .collab-actor-picker {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        flex: 1 1 240px;
+        min-width: 0;
+      }
+
+      .collab-actor-picker select {
+        min-width: 140px;
+        max-width: 280px;
+      }
+
+      .history {
+        display: grid;
+        gap: 10px;
+        max-height: 48vh;
+        overflow-y: auto;
+        padding-right: 4px;
+      }
+
+      .message {
+        display: grid;
+        gap: 6px;
+        padding: 12px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: var(--field-bg);
+      }
+
+      .message-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .message-body {
+        line-height: 1.5;
+        word-break: break-word;
+      }
+
+      .message-acks {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+      }
+
+      .message-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        padding-top: 4px;
+        border-top: 1px dashed var(--line);
+      }
+
+      .collab-terminal-forward-box {
+        display: grid;
+        gap: 8px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        background: var(--field-bg);
+      }
+
+      .collab-forward-targets {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      .collab-forward-target-option {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        font-size: var(--font-size-tier-1);
+        cursor: pointer;
+      }
+
+      .muted {
+        color: var(--muted);
+        font-size: var(--font-size-tier-1);
+      }
+
+      .collab-color-dot {
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        border-radius: 999px;
+        flex: 0 0 auto;
+      }
+
+      @media (max-width: 1120px) {
+        .collab-workspace {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .collab-workspace > section:last-child {
+          grid-column: 1 / -1;
+        }
+      }
+
+      @media (max-width: 760px) {
+        .collab-stats-row {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .collab-workspace {
+          grid-template-columns: 1fr;
+        }
+
+        .collab-form-row {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+    <script defer src="/assets/abort-signal-compat.js?v=20260817b"></script>
+    <script defer src="/assets/dialog-backdrop-guard.js?v=20260916c"></script>
+    <script defer src="/assets/i18n.js?v=20261213-i18n-multilang"></script>
+    <script defer src="/assets/i18n-en.js?v=20261213-i18n-multilang"></script>
+    <script defer src="/assets/collaboration.js?v=20261117-consult-agent-v2"></script>
+  </head>
+  <body class="app-shell">
+    <div class="page browser-page collab-page">
+      <header class="topbar slim browser-topbar terminal-page-nav">
+        <nav class="tabs page-tabs" aria-label="webClx 顶级导航">
+          <a id="top-nav-terminal" class="tab-button topbar-link-button" href="/terminal">终端管理</a>
+          <a id="top-nav-workspace" class="tab-button topbar-link-button" href="/workspace">工作区</a>
+          <a id="top-nav-workspace-history" class="tab-button topbar-link-button" href="/workspace_history">历史对话</a>
+          <a id="top-nav-api" class="tab-button topbar-link-button" href="/llm_api">LLM_API</a>
+          <a id="top-nav-settings" class="tab-button topbar-link-button" href="/settings">设置</a>
+          <a id="top-nav-collaboration" class="tab-button topbar-link-button active" href="/collaboration" aria-current="page">智能体协作</a>
+          <a id="top-nav-terminal-archives" class="tab-button topbar-link-button" href="/archives">归档列表</a>
+          <a id="top-nav-downloads" class="tab-button topbar-link-button" href="/downloads">编译产物</a>
+        </nav>
+        <div class="browser-topbar-spacer" aria-hidden="true"></div>
+      </header>
+
+      <section class="collab-overview-bar" aria-label="协作概览与操作">
+        <div class="collab-overview-head">
+          <div>
+            <p class="section-label">跨平台讨论组 &amp; 终端协作联动</p>
+            <h1>智能体协作工作台</h1>
+          </div>
+          <div class="toolbar">
+            <button id="collab-sync-terminal-groups" class="button primary" type="button">同步终端群组</button>
+            <button id="refresh" class="button secondary" type="button">刷新</button>
+            <label class="collab-inline-toggle">
+              <input id="collab-auto-refresh-toggle" type="checkbox" checked />
+              <span>自动刷新 (10s)</span>
+            </label>
+            <a class="button secondary" href="/settings/agent">技能体与技能设置</a>
+            <a class="button secondary" href="/agent/profiles">终端智能体页</a>
+          </div>
+        </div>
+        <div class="collab-stats-row">
+          <div class="collab-stat-card">
+            <p class="section-label">已注册智能体</p>
+            <p id="collab-stat-agents" class="collab-stat-value mono-text">0</p>
+          </div>
+          <div class="collab-stat-card">
+            <p class="section-label">活动终端会话</p>
+            <p id="collab-stat-terminals" class="collab-stat-value mono-text">0</p>
+          </div>
+          <div class="collab-stat-card">
+            <p class="section-label">终端协作群组</p>
+            <p id="collab-stat-terminal-groups" class="collab-stat-value mono-text">0</p>
+          </div>
+          <div class="collab-stat-card">
+            <p class="section-label">讨论组</p>
+            <p id="collab-stat-groups" class="collab-stat-value mono-text">0</p>
+          </div>
+        </div>
+        <div id="collab-status" class="inline-status" data-tone="info" hidden></div>
+        <div id="error" class="inline-status error" data-tone="warn" hidden></div>
+      </section>
+
+      <main class="collab-grid collab-workspace">
+        <section class="collab-card">
+          <div class="panel-head wide">
+            <div>
+              <p class="section-label">参与者 &amp; 终端映射</p>
+              <h2>智能体</h2>
+            </div>
+          </div>
+
+          <div class="collab-section-block" style="padding-top: 0; border-top: 0;">
+            <h3>终端协作群组（来自终端管理）</h3>
+            <div id="collab-terminal-groups" class="collab-list"></div>
+          </div>
+
+          <div class="collab-section-block">
+            <h3>快速注册 / 更新智能体</h3>
+            <label class="field">
+              <span class="field-label">从活动终端或技能体填入</span>
+              <select id="collab-quick-source" class="collab-select-compact">
+                <option value="">选择活动终端或技能体模板…</option>
+              </select>
+            </label>
+            <form id="agent-form" class="collab-form">
+              <input name="agent_id" placeholder="agent_id（如 codex-worker-1）" required />
+              <input name="name" placeholder="显示名称" required />
+              <div class="collab-form-row">
+                <input name="platform" list="collab-platform-options" placeholder="平台（codex/claude/devin）" />
+                <datalist id="collab-platform-options">
+                  <option value="codex"></option>
+                  <option value="claude"></option>
+                  <option value="agy"></option>
+                  <option value="codebuddy"></option>
+                  <option value="codearts"></option>
+                  <option value="devin"></option>
+                  <option value="deepseek"></option>
+                </datalist>
+                <select name="role_hint" aria-label="默认协作角色">
+                  <option value="">协作角色（默认）</option>
+                  <option value="super_admin">👑 超级管理员</option>
+                  <option value="manager">🔱 普通管理员</option>
+                  <option value="executor">🚀 执行者</option>
+                  <option value="reviewer">🔍 复核者</option>
+                </select>
+              </div>
+              <input name="session_id" placeholder="关联终端会话 ID（可选，如 s18103）" />
+              <button class="button primary" type="submit">注册或更新</button>
+            </form>
+          </div>
+
+          <div class="collab-section-block">
+            <h3>已注册智能体列表</h3>
+            <div id="agents" class="collab-list"></div>
+          </div>
+        </section>
+
+        <section class="collab-card">
+          <div class="panel-head wide">
+            <div>
+              <p class="section-label">议题与持久频道</p>
+              <h2>讨论组</h2>
+            </div>
+          </div>
+          <form id="group-form" class="collab-form">
+            <input name="project_id" list="collab-project-options" placeholder="project_id（如 webClx）" required />
+            <datalist id="collab-project-options">
+              <option value="webClx"></option>
+            </datalist>
+            <input name="name" placeholder="讨论组名称" required />
+            <select id="collab-group-owner-select" name="owner_agent_id" aria-label="讨论组所有者" required>
+              <option value="">选择 owner 智能体（请先注册）</option>
+            </select>
+            <textarea name="topic" rows="2" placeholder="讨论目标 / 协作范围"></textarea>
+            <button class="button primary" type="submit">创建讨论组</button>
+          </form>
+          <div id="groups" class="collab-list"></div>
+        </section>
+
+        <section class="collab-card">
+          <div class="panel-head wide">
+            <div>
+              <p class="section-label">消息流 · ACK · 终端投递</p>
+              <h2 id="group-title">选择讨论组</h2>
+            </div>
+            <div class="toolbar">
+              <button id="reconcile" class="button secondary" type="button" disabled>重建 MD</button>
+            </div>
+          </div>
+          <div id="group-meta" class="muted">从左侧选择一个讨论组，或点击上方「同步终端群组」自动创建。</div>
+          <div id="group-members-bar" class="collab-members-bar" hidden></div>
+
+          <form id="join-form" class="collab-form" hidden>
+            <div class="toolbar">
+              <select id="collab-join-agent-select" name="agent_id" class="collab-select-compact" aria-label="选择加入的智能体" required style="flex: 1 1 180px;">
+                <option value="">选择要加入的智能体…</option>
+              </select>
+              <select name="role" class="collab-select-compact" aria-label="成员角色" style="flex: 0 0 150px;">
+                <option value="member">member（可发言）</option>
+                <option value="observer">observer（只读）</option>
+              </select>
+              <button class="button secondary" type="submit">加入</button>
+            </div>
+          </form>
+
+          <div id="collab-actor-bar" class="collab-actor-bar" hidden>
+            <label class="collab-actor-picker">
+              <span class="muted">快捷 ACK 身份：</span>
+              <select id="collab-active-actor" class="collab-select-compact"></select>
+            </label>
+            <span class="muted">点击消息上的状态按钮可直接提交 ACK</span>
+          </div>
+
+          <div id="messages" class="history"></div>
+
+          <form id="message-form" class="collab-form" hidden>
+            <div class="collab-form-row">
+              <select id="collab-sender-select" name="sender_agent_id" aria-label="发言智能体" required>
+                <option value="">选择发言智能体…</option>
+              </select>
+              <select name="kind" aria-label="消息类型">
+                <option value="speech">发言 (speech)</option>
+                <option value="task">派发任务 (task)</option>
+                <option value="reply">回复 (reply)</option>
+                <option value="status">进度状态 (status)</option>
+                <option value="handoff">交接 (handoff)</option>
+              </select>
+            </div>
+            <div class="collab-form-row">
+              <input id="collab-reply-to-input" name="reply_to" placeholder="回复 message_id（可选）" />
+              <input name="idempotency_key" placeholder="幂等键（留空自动生成）" />
+            </div>
+            <textarea name="text" rows="3" placeholder="输入讨论内容或任务指令…" required></textarea>
+            <div class="toolbar">
+              <label class="collab-inline-toggle">
+                <input id="collab-force-send" name="force" type="checkbox" />
+                <span>强制发送 (force，非 active 成员也发)</span>
+              </label>
+              <input id="collab-force-reason" name="force_reason" placeholder="强制发送理由（可选）" hidden style="flex: 1 1 200px;" />
+            </div>
+            <div class="collab-terminal-forward-box">
+              <label class="collab-inline-toggle">
+                <input id="collab-forward-to-terminal" type="checkbox" />
+                <span>同时投递到组内关联的真实终端（/api/terminal/sessions/message）</span>
+              </label>
+              <div id="collab-forward-targets" class="collab-forward-targets" hidden></div>
+              <div id="collab-terminal-delivery-status" class="inline-status" data-tone="muted" hidden></div>
+            </div>
+            <button class="button primary" type="submit">发送消息</button>
+          </form>
+
+          <details id="collab-manual-ack-details" class="settings-details" hidden>
+            <summary>高级 ACK（手动指定消息 ID）</summary>
+            <form id="ack-form" class="collab-form mt-8" hidden>
+              <div class="toolbar">
+                <input name="message_id" placeholder="message_id" required style="flex: 1 1 160px;" />
+                <input name="agent_id" placeholder="ACK agent_id" required style="flex: 1 1 140px;" />
+                <select name="status" style="flex: 0 0 130px;">
+                  <option value="read">read</option>
+                  <option value="accepted">accepted</option>
+                  <option value="completed">completed</option>
+                  <option value="rejected">rejected</option>
+                  <option value="failed">failed</option>
+                </select>
+                <button class="button secondary" type="submit">提交 ACK</button>
+              </div>
+            </form>
+          </details>
+
+          <details class="settings-details">
+            <summary>Markdown 历史 (history.md)</summary>
+            <pre id="markdown" class="settings-code-block"></pre>
+          </details>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>

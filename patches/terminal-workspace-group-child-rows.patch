@@ -1,0 +1,2 @@
+Group restore view renders one group row with a plus marker. Clicking it toggles
+indented child rows for each terminal member and changes the marker to minus.

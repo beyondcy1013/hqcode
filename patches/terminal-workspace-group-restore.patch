@@ -1,0 +1,30 @@
+--- a/terminal-workspace-restores.js
++++ b/terminal-workspace-restores.js
+@@
++  const groupMembers = new Map();
++  terminalWorkspaceRestoresItems.forEach((record) => {
++    const token = String(record.group_token || "").trim();
++    if (!token) return;
++    const members = groupMembers.get(token) || [];
++    if (!terminalWorkspaceRestoreDisabled(record)) members.push(record.session_id);
++    groupMembers.set(token, members);
++  });
++  const renderedGroupActions = new Set();
+@@
+-    groupCell.textContent = terminalWorkspaceRestoreGroupText(record);
++    const groupLabel = document.createElement("span");
++    groupLabel.textContent = terminalWorkspaceRestoreGroupText(record);
++    groupCell.append(groupLabel);
++    const groupToken = String(record.group_token || "").trim();
++    if (groupToken && !renderedGroupActions.has(groupToken)) {
++      renderedGroupActions.add(groupToken);
++      const groupIds = groupMembers.get(groupToken) || [];
++      const groupButton = document.createElement("button");
++      groupButton.type = "button";
++      groupButton.className = "mini-button terminal-workspace-restore-group";
++      groupButton.textContent = `恢复分组 (${groupIds.length})`;
++      groupButton.title = `恢复分组“${record.group_name || "未命名"}”及其全部终端成员`;
++      groupButton.disabled = groupIds.length === 0;
++      groupButton.addEventListener("click", () => terminalRestoreWorkspaces(groupIds));
++      groupCell.append(groupButton);
++    }

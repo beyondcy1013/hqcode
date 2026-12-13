@@ -1,0 +1,48 @@
+--- a/static/terminal-specified-task.js
++++ b/static/terminal-specified-task.js
+@@ -888,17 +888,19 @@
+   const previous = preset.dataset.agent === agent ? preset.value : "";
+   preset.disabled = true;
+   try {
+-    // 启动对话框列出 LLM_API 下的 Codex_OAuth 账号与 Codex_API 预设；
+-    // 仍排除含 sub2api 的导入账号。
++    // Codex 启动对话框列出全部 Codex_OAuth 账号与 Codex_API 预设。
++    // Claude 仍按既有边界排除 sub2api 导入项。
+     const isClaude = agent === "claude";
+     const response = await requestJson(
+       isClaude ? "/api/auth/claude-presets" : "/api/auth/codex-accounts",
+     );
+     const sourceItems = isClaude ? response?.presets : response?.accounts;
+     const presets = (Array.isArray(sourceItems)
+-      ? sourceItems.filter((item) => item?.id && ![
++      ? sourceItems.filter((item) => item?.id && (
++        !isClaude || ![
+         item.name, item.provider_name, item.account, item.base_url, item.endpoint, item.management_url,
+-      ].some((value) => /sub2api/i.test(String(value || ""))))
++        ].some((value) => /sub2api/i.test(String(value || "")))
++      ))
+       : [])
+       .slice()
+       .sort((left, right) => Number(right.favorite === true) - Number(left.favorite === true));
+--- a/static/index.html
++++ b/static/index.html
+@@ -51,7 +51,7 @@
+     <script defer src="/assets/workspace-project-icons.js?v=20260920hidegroupmarker1"></script>
+     <script defer src="/assets/specified-preset-actions.js?v=20260916a"></script>
+     <script defer src="/assets/new-terminal.js?v=20260916groups3"></script>
+-    <script defer src="/assets/terminal-specified-task.js?v=20260923oauth1"></script>
++    <script defer src="/assets/terminal-specified-task.js?v=20260924codex-all1"></script>
+     <script defer src="/assets/terminal-designate-preset.js?v=20260829a"></script>
+     <script defer src="/assets/app-frp-manager.js?v=20260619a"></script>
+     <script defer src="/assets/app-proxy-manager.js?v=20260713c"></script>
+--- a/static/terminal.html
++++ b/static/terminal.html
+@@ -74,7 +74,7 @@
+     <script defer src="/assets/terminal-android-select-menu.js?v=20260804b"></script>
+     <script defer src="/assets/terminal-server-switch.js?v=20260830a"></script>
+     <script defer src="/assets/terminal-server-probe.js?v=20260923grace"></script>
+-    <script defer src="/assets/terminal-specified-task.js?v=20260923oauth1"></script>
++    <script defer src="/assets/terminal-specified-task.js?v=20260924codex-all1"></script>
+     <script defer src="/assets/terminal-future-tasks.js?v=20260916a"></script>
+     <script defer src="/assets/terminal-multi-model-advisor.js?v=20260919group1"></script>
+     <script defer src="/assets/terminal-multi-terminal-discussion.js?v=20260919group1"></script>

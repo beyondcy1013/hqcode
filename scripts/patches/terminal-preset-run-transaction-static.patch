@@ -1,0 +1,54 @@
+# webClx P1 preset run transaction (2026-09-20)
+# Static target: /home/bin/webclx/static (source /static symlink).
+# Applicable base: tracked static assets at commit 99b73de.
+# Scope: temporary specified launches and in-place switching delegate apply,
+#        startup settle, fallback restore and launch ownership to webclx run.
+# Associated commit: 9c12bba fix: 恢复预设启动webclx run事务
+# Replay from repository root against an unpatched 99b73de static baseline:
+#   patch -p1 --dry-run < scripts/patches/terminal-preset-run-transaction-static.patch
+#   patch -p1 < scripts/patches/terminal-preset-run-transaction-static.patch
+Files:
+  static/specified-preset-actions.js
+  static/terminal-in-place-preset-switch.js
+Cache:
+  no HTML cache-key change required; callers execute these shared modules
+  through the existing specified-preset-actions.js?v=20260916a and
+  terminal-in-place-preset-switch.js?v=20260905a references.
+Tests:
+  timeout --signal=KILL 30s node tests/preset-global-switch-gate.test.mjs
+  timeout --signal=KILL 30s node tests/terminal-in-place-preset-switch.test.mjs
+  timeout --signal=KILL 30s node tests/terminal-preset-command-matrix.test.mjs
+--- a/static/specified-preset-actions.js
++++ b/static/specified-preset-actions.js
+@@ -138,0 +139,16 @@
++  if (options.futureTask === true) {
++    const futureArgs = [options.agent === "claude" ? "claude" : "codex"];
++    const presetPrefix = options.agent === "claude" ? "claude" : "api";
++    if (!options.presetId) {
++      throw new Error("未来任务必须提供预设 ID。");
++    }
++    return [
++      "webclx",
++      "run",
++      presetPrefix,
++      shellQuoteSpecifiedPresetArgument(String(options.presetId || "")),
++      "--",
++      ...futureArgs,
++      ...(prompt ? [shellQuoteSpecifiedPresetArgument(prompt)] : []),
++    ].join(" ");
++  }
+--- a/static/terminal-in-place-preset-switch.js
++++ b/static/terminal-in-place-preset-switch.js
+@@ -86 +86 @@
+-async function executeTerminalInPlacePresetSwitch(target, presetSelection) {
++async function executeTerminalInPlacePresetSwitch(target, presetSelection, options = {}) {
+@@ -96 +96 @@
+-  if (!target.agentExited) {
++  if (!target.agentExited && !(target.exitWaitTimedOut && options.ignoreExitError === true)) {
+@@ -103 +103 @@
+-    await mobileKeySendQueue;
++    await (typeof mobileKeySendQueue === "undefined" ? Promise.resolve() : mobileKeySendQueue);
+@@ -104,0 +105,3 @@
++    target.agentExited = true;
++  }
++  if (target.exitWaitTimedOut && options.ignoreExitError === true) {

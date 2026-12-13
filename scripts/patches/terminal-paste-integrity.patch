@@ -1,0 +1,84 @@
+--- a/static/terminal-input-transport.js
++++ b/static/terminal-input-transport.js
+@@ -94,10 +94,6 @@
+-  if (available <= 0) {
+-    updateSessionStatus("终端仍未连接，待发送输入已达上限，请等待重连。", "warn");
+-    return false;
+-  }
+-  const accepted = data.slice(0, available);
+-  context.pendingInputQueue.push(accepted);
+-  context.pendingInputChars += accepted.length;
+-  if (accepted.length < data.length) {
+-    updateSessionStatus("终端仍未连接，部分新输入因待发送队列已满而未保存。", "warn");
+-  }
++  if (data.length > available) {
++    updateSessionStatus("待发送输入已达上限，本次输入未发送，请等待重连后重试。", "warn");
++    return false;
++  }
++  context.pendingInputQueue.push(data);
++  context.pendingInputChars += data.length;
+@@ -105,3 +101,5 @@
+-  return accepted.length === data.length;
+-}
+-
++  return true;
++}
++
++// Returns acceptance, not a server/Agent acknowledgement. requireConnected
++// callers must never queue a paste that the UI will invite the user to retry.
+@@ -109,2 +107,2 @@
+-  if (!data) {
+-    return;
++  if (typeof data !== "string" || !data) {
++    return false;
+@@ -120,8 +118,12 @@
+-    return;
+-  }
+-  if (options.flush || data.length >= 1024 || /[\r\n\u0003\u0004]/.test(data)) {
+-    queueTerminalInput(data, context);
+-    flushTerminalInputQueue(context);
+-    return;
+-  }
+-  queueTerminalInput(data, context);
++    return false;
++  }
++  if (options.requireConnected && !terminalContextSocketOpen(context)) {
++    return false;
++  }
++  if (terminalContextSocketOpen(context) &&
++      (options.flush || data.length >= 1024 || /[\r\n\u0003\u0004]/.test(data))) {
++    // Flush older keystrokes first; send this input as one complete message.
++    // Never pass a connected paste through the bounded reconnect queue.
++    return flushTerminalInputQueue(context) && sendMessage({ type: "input", data }, context);
++  }
++  return queueTerminalInput(data, context);
+--- a/static/terminal-paste.js
++++ b/static/terminal-paste.js
+@@ -376,7 +376,6 @@
+-  if (bracketMultilinePaste) {
+-    const prepared = prepareTerminalPasteText(text);
+-    sendTerminalInput(wrapBracketedTerminalPaste(prepared));
+-  } else if (typeof term.paste === "function") {
+-    term.paste(text);
+-  } else {
+-    sendTerminalInput(prepareTerminalPasteText(text));
++  const prepared = prepareTerminalPasteText(text);
++  const bracketed = bracketMultilinePaste || Boolean(term?.modes?.bracketedPasteMode);
++  const data = bracketed ? wrapBracketedTerminalPaste(prepared) : prepared;
++  if (!sendTerminalInput(data, { flush: true, requireConnected: true })) {
++    updateStatus("粘贴发送失败，内容尚未发送，请等待连接恢复后重试。", "warn");
++    return false;
+@@ -418 +417,4 @@
+-  sendTerminalInput(MOBILE_KEY_SEQUENCES.enter);
++  if (!sendTerminalInput(MOBILE_KEY_SEQUENCES.enter, { flush: true, requireConnected: true })) {
++    updateStatus("内容已粘贴，但回车发送失败；请在终端确认内容后手动按回车，勿重复粘贴。", "warn");
++    return false;
++  }
+--- a/static/terminal.html
++++ b/static/terminal.html
+@@ -62 +62 @@
+-    <script defer src="/assets/terminal-paste.js?v=20260904b"></script>
++    <script defer src="/assets/terminal-paste.js?v=20260916a"></script>
+@@ -66 +66 @@
+-    <script defer src="/assets/terminal-input-transport.js?v=20260915b"></script>
++    <script defer src="/assets/terminal-input-transport.js?v=20260916a"></script>

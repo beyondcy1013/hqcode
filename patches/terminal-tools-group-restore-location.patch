@@ -1,0 +1,7 @@
+--- a/terminal.html
++++ b/terminal.html
+@@
+           <button type="button" class="terminal-tools-action" id="terminal-group-sessions"
+             data-action="set_terminal_group_token" role="menuitem">终端分组</button>
++          <button type="button" class="terminal-tools-action" id="terminal-group-restore"
++            role="menuitem">恢复分组</button>
