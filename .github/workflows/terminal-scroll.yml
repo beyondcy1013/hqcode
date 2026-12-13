@@ -42,8 +42,6 @@ jobs:
   terminal-scroll:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      WEBCLX_REPO_CHECK_LOG_DIR: ${{ runner.temp }}/webclx-terminal-scroll
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -57,11 +55,13 @@ jobs:
           python3 -m pip install playwright==1.59.0
           python3 -m playwright install --with-deps chromium
       - name: Check scroll intent and browser matrix
+        env:
+          WEBCLX_REPO_CHECK_LOG_DIR: ${{ runner.temp }}/webclx-terminal-scroll
         run: bash scripts/repo-check.sh --terminal-scroll --timeout 180
       - name: Preserve test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: terminal-scroll-report
-          path: ${{ env.WEBCLX_REPO_CHECK_LOG_DIR }}
+          path: ${{ runner.temp }}/webclx-terminal-scroll
           if-no-files-found: warn
