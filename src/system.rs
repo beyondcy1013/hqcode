@@ -164,7 +164,7 @@ fn collect_system_logs() -> String {
     #[cfg(target_os = "linux")]
     {
         let mut command = Command::new("journalctl");
-        command.args(["-u", "webclx", "-n", "30", "--no-pager"]);
+        command.args(["-u", crate::brand::BIN_NAME, "-n", "30", "--no-pager"]);
         let output =
             crate::process_exec::bounded_output(command, Duration::from_secs(10), 256 * 1024);
         match output {
@@ -179,9 +179,13 @@ fn collect_system_logs() -> String {
             Err(e) => format!("无法读取日志: {e}"),
         }
     }
-    #[cfg(windows)]
+    #[cfg(not(target_os = "linux"))]
     {
-        let log_path = std::path::Path::new("webclx.log");
+        let log_path = std::path::Path::new(if cfg!(feature = "hqcode-brand") {
+            "hqcode.log"
+        } else {
+            "webclx.log"
+        });
         match std::fs::read_to_string(log_path) {
             Ok(content) => content
                 .lines()
